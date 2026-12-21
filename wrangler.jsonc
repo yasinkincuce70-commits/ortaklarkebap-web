@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ortaklar-kebap-menu",
+  "main": "src/index.js",
+  "compatibility_date": "2025-09-01",
+
+  // Statik dosyalar (müşteri menüsü + admin arayüzü).
+  // run_worker_first: her istek önce Worker'dan geçer; böylece güvenlik
+  // başlıkları ve menü verisinin sayfaya gömülmesi her yanıtta uygulanır.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ortaklar-kebap-db",
+      // `npx wrangler d1 create ortaklar-kebap-db` komutunun verdiği ID'yi buraya yazın.
+      "database_id": "BURAYA_D1_DATABASE_ID_YAZIN",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "observability": { "enabled": true }
+
+  // Alan adı bağlamak için (README'deki adımlara bakın) aşağıdaki satırların
+  // başındaki // işaretlerini kaldırıp kendi alan adınızı yazın:
+  // , "routes": [
+  //   { "pattern": "menu.alanadiniz.com", "custom_domain": true }
+  // ]
+}

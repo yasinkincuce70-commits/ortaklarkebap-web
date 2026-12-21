@@ -1,0 +1,15 @@
+{
+  "name": "ortaklar-kebap-menu",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ortaklar Kebap – QR dijital menü (Cloudflare Workers + D1)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "db:migrate:local": "wrangler d1 migrations apply ortaklar-kebap-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply ortaklar-kebap-db --remote",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

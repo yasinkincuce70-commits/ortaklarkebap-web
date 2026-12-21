@@ -1,0 +1,722 @@
+(() => {
+  'use strict';
+
+  /* ---------------------------------------------------------------- */
+  /* Yardımcılar                                                       */
+  /* ---------------------------------------------------------------- */
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+  // Güvenli DOM oluşturucu: tüm metinler textContent ile basılır (XSS önlemi).
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v === null || v === undefined || v === false) continue;
+        if (k === 'class') node.className = v;
+        else if (k === 'text') node.textContent = v;
+        else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+        else if (k === 'checked' || k === 'disabled' || k === 'value') node[k] = v;
+        else node.setAttribute(k, v === true ? '' : String(v));
+      }
+    }
+    for (const c of children) {
+      if (c === null || c === undefined || c === false) continue;
+      node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return node;
+  }
+
+  const fmtTL = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY', minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  const formatPrice = (k) => fmtTL.format(k / 100);
+  // Giriş kutusunda gösterilecek biçim: 45000 → "450", 45050 → "450,50"
+  const priceToInput = (k) => (k % 100 === 0 ? String(k / 100) : (k / 100).toFixed(2).replace('.', ','));
+  // Kullanıcı girişini kuruşa çevirir; geçersizse null
+  function inputToPrice(v) {
+    let s = String(v).trim().replace(/\s|₺|TL/gi, '');
+    if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+    if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+    return Math.round(Number(s) * 100);
+  }
+
+  function toast(msg, type = 'ok') {
+    const t = el('div', { class: 'toast' + (type === 'error' ? ' error' : ''), text: msg, role: type === 'error' ? 'alert' : 'status' });
+    $('#toasts').append(t);
+    setTimeout(() => t.remove(), type === 'error' ? 4500 : 2200);
+  }
+
+  class ApiError extends Error {
+    constructor(status, message) { super(message); this.status = status; }
+  }
+
+  async function api(method, path, body) {
+    const opts = { method, headers: { Accept: 'application/json' }, credentials: 'same-origin' };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    let res;
+    try {
+      res = await fetch('/api/admin' + path, opts);
+    } catch {
+      throw new ApiError(0, 'Bağlantı hatası. İnternet bağlantınızı kontrol edin.');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && path !== '/login') {
+      showAuth('login', data.error || 'Oturum süresi doldu.');
+      throw new ApiError(401, data.error || 'Oturum süresi doldu.');
+    }
+    if (!res.ok) throw new ApiError(res.status, data.error || 'İşlem başarısız.');
+    return data;
+  }
+
+  // Hata mesajını bildirime çeviren sarmalayıcı
+  async function run(fn, okMsg) {
+    try {
+      const r = await fn();
+      if (okMsg) toast(okMsg);
+      return r;
+    } catch (e) {
+      if (e.status !== 401) toast(e.message || 'İşlem başarısız.', 'error');
+      return undefined;
+    }
+  }
+
+  function confirmDialog({ title, text, okText = 'Sil', danger = true }) {
+    const dlg = $('#confirm-dialog');
+    $('#confirm-title').textContent = title;
+    $('#confirm-text').textContent = text;
+    const ok = $('#confirm-ok');
+    ok.textContent = okText;
+    ok.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
+    dlg.returnValue = '';
+    dlg.showModal();
+    return new Promise((resolve) => {
+      dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true });
+    });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Durum                                                             */
+  /* ---------------------------------------------------------------- */
+
+  const state = {
+    categories: [],
+    products: [],
+    settings: {},
+    tab: 'products',
+    search: '',
+    filter: '',
+    selected: new Set(),   // Toplu fiyat için seçili ürünler
+    priceDraft: new Map(), // Fiyatlar sekmesindeki kaydedilmemiş değişiklikler: id → kuruş
+  };
+
+  const catById = (id) => state.categories.find((c) => c.id === id);
+  const productsOf = (catId) =>
+    state.products.filter((p) => p.category_id === catId).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+
+  async function loadData() {
+    const data = await api('GET', '/data');
+    state.categories = data.categories;
+    state.products = data.products;
+    state.settings = data.settings;
+    for (const id of [...state.selected]) if (!state.products.some((p) => p.id === id)) state.selected.delete(id);
+    renderAll();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Giriş / kurulum                                                   */
+  /* ---------------------------------------------------------------- */
+
+  function showAuth(mode, msg = '') {
+    $('#app-view').hidden = true;
+    $('#auth-view').hidden = false;
+    $('#login-form').hidden = mode !== 'login';
+    $('#setup-form').hidden = mode !== 'setup';
+    $('#auth-msg').textContent = msg;
+    const first = $(mode === 'login' ? '#login-form input' : '#setup-form input');
+    if (first) setTimeout(() => first.focus(), 50);
+  }
+
+  async function showApp() {
+    $('#auth-view').hidden = true;
+    $('#app-view').hidden = false;
+    await run(loadData);
+    switchTab(location.hash.slice(1) || state.tab);
+  }
+
+  $('#login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    $('#auth-msg').textContent = '';
+    try {
+      await api('POST', '/login', { password: form.password.value });
+      form.reset();
+      await showApp();
+    } catch (err) {
+      $('#auth-msg').textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#setup-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    if (form.password.value !== form.password2.value) {
+      $('#auth-msg').textContent = 'Şifreler eşleşmiyor.';
+      return;
+    }
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    try {
+      await api('POST', '/setup', { setup_key: form.setup_key.value, password: form.password.value });
+      form.reset();
+      toast('Şifre belirlendi. Hoş geldiniz!');
+      await showApp();
+    } catch (err) {
+      $('#auth-msg').textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#logout-btn').addEventListener('click', async () => {
+    await api('POST', '/logout', {}).catch(() => {});
+    showAuth('login', '');
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* Sekmeler                                                          */
+  /* ---------------------------------------------------------------- */
+
+  const TABS = ['products', 'categories', 'prices', 'preview', 'settings'];
+
+  function switchTab(tab) {
+    if (!TABS.includes(tab)) tab = 'products';
+    state.tab = tab;
+    for (const b of $$('.tab')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+    for (const p of $$('.panel')) p.hidden = p.dataset.panel !== tab;
+    if (history.replaceState) history.replaceState(null, '', '#' + tab);
+    if (tab === 'preview') reloadPreview();
+    if (tab === 'settings') renderQr();
+    updateSaveBar();
+  }
+  for (const b of $$('.tab')) b.addEventListener('click', () => switchTab(b.dataset.tab));
+
+  function renderAll() {
+    $('#brand-name').textContent = state.settings.restaurant_name || 'Ortaklar Kebap';
+    renderCategorySelects();
+    renderProducts();
+    renderCategories();
+    renderPrices();
+    renderSettings();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Ürünler                                                           */
+  /* ---------------------------------------------------------------- */
+
+  function categoryOptions(selectedId) {
+    return state.categories.map((c) => el('option', { value: String(c.id), text: c.name, selected: c.id === selectedId }));
+  }
+
+  function renderCategorySelects() {
+    const addSel = $('#product-add-form select[name="category_id"]');
+    const prev = Number(addSel.value) || state.categories[0]?.id;
+    addSel.replaceChildren(...categoryOptions(prev));
+    if (catById(prev)) addSel.value = String(prev);
+
+    const filter = $('#product-filter');
+    filter.replaceChildren(el('option', { value: '', text: 'Tüm kategoriler' }), ...categoryOptions());
+    filter.value = state.filter && catById(Number(state.filter)) ? state.filter : '';
+  }
+
+  $('#product-search').addEventListener('input', (e) => { state.search = e.target.value; renderProducts(); });
+  $('#product-filter').addEventListener('change', (e) => { state.filter = e.target.value; renderProducts(); });
+
+  function normalize(s) { return s.toLocaleLowerCase('tr-TR'); }
+
+  function renderProducts() {
+    const list = $('#product-list');
+    if (!state.categories.length) {
+      list.replaceChildren(el('p', { class: 'empty', text: 'Önce “Kategoriler” sekmesinden bir kategori ekleyin.' }));
+      return;
+    }
+    const q = normalize(state.search.trim());
+    const groups = [];
+    for (const cat of state.categories) {
+      if (state.filter && String(cat.id) !== state.filter) continue;
+      const all = productsOf(cat.id);
+      const items = q ? all.filter((p) => normalize(p.name).includes(q) || normalize(p.description).includes(q)) : all;
+      if (q && !items.length) continue;
+      const g = el('div', { class: 'group' },
+        el('div', { class: 'group-head' },
+          el('span', { class: 'group-title', text: cat.name }),
+          el('span', { class: 'group-count', text: `${all.length} ürün` })
+        )
+      );
+      if (!items.length) g.append(el('p', { class: 'empty', text: 'Bu kategoride ürün yok.' }));
+      items.forEach((p) => g.append(productRow(p, all)));
+      groups.push(g);
+    }
+    list.replaceChildren(...(groups.length ? groups : [el('p', { class: 'empty', text: 'Eşleşen ürün bulunamadı.' })]));
+  }
+
+  function productRow(p, siblings) {
+    const idx = siblings.indexOf(p);
+    const off = !p.is_active || p.is_sold_out;
+
+    const price = el('input', {
+      class: 'input price-input', inputmode: 'decimal', value: priceToInput(p.price),
+      'aria-label': `${p.name} fiyatı`,
+    });
+    const commitPrice = async () => {
+      const k = inputToPrice(price.value);
+      if (k === null) { toast('Geçerli bir fiyat girin (ör. 450 veya 450,50).', 'error'); price.value = priceToInput(p.price); return; }
+      if (k === p.price) return;
+      price.classList.add('saving');
+      const r = await run(() => api('PUT', `/products/${p.id}`, { price: k }));
+      price.classList.remove('saving');
+      if (r) {
+        Object.assign(p, r.product);
+        price.value = priceToInput(p.price);
+        price.classList.add('saved');
+        setTimeout(() => price.classList.remove('saved'), 1200);
+        toast(`${p.name}: ${formatPrice(p.price)}`);
+        renderPrices();
+      } else {
+        price.value = priceToInput(p.price);
+      }
+    };
+    price.addEventListener('change', commitPrice);
+    price.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); price.blur(); } });
+
+    const toggle = (label, field, extraClass) => {
+      const input = el('input', { type: 'checkbox', checked: p[field] });
+      input.addEventListener('change', async () => {
+        const r = await run(() => api('PUT', `/products/${p.id}`, { [field]: input.checked }));
+        if (r) {
+          Object.assign(p, r.product);
+          const msg = field === 'is_active'
+            ? (p.is_active ? `${p.name} menüde gösteriliyor` : `${p.name} menüden kaldırıldı (pasif)`)
+            : (p.is_sold_out ? `${p.name} tükendi olarak işaretlendi` : `${p.name} tekrar satışta`);
+          toast(msg);
+        }
+        renderProducts();
+        renderPrices();
+      });
+      return el('label', { class: 'switch' + (extraClass ? ' ' + extraClass : '') }, input, el('span', { class: 'track' }), el('span', { text: label }));
+    };
+
+    return el('div', { class: 'prod' + (off ? ' is-off' : '') },
+      el('div', { class: 'prod-info' },
+        el('div', { class: 'prod-name' }, p.name,
+          el('span', { class: 'badges' },
+            !p.is_active ? el('span', { class: 'badge off', text: 'Pasif' }) : null,
+            p.is_sold_out ? el('span', { class: 'badge sold', text: 'Tükendi' }) : null
+          )
+        ),
+        p.description ? el('div', { class: 'prod-desc', text: p.description }) : null
+      ),
+      el('div', { class: 'price-wrap' }, price, el('span', { class: 'cur', text: '₺' })),
+      el('div', { class: 'prod-controls' },
+        el('div', { class: 'toggles' }, toggle('Menüde', 'is_active'), toggle('Tükendi', 'is_sold_out', 'sold')),
+        el('div', { class: 'actions' },
+          el('button', { class: 'icon-btn', type: 'button', title: 'Yukarı taşı', 'aria-label': 'Yukarı taşı', disabled: idx <= 0 || Boolean(state.search), onclick: () => moveProduct(p, -1), text: '↑' }),
+          el('button', { class: 'icon-btn', type: 'button', title: 'Aşağı taşı', 'aria-label': 'Aşağı taşı', disabled: idx >= siblings.length - 1 || Boolean(state.search), onclick: () => moveProduct(p, 1), text: '↓' }),
+          el('button', { class: 'icon-btn', type: 'button', title: 'Düzenle', 'aria-label': 'Düzenle', onclick: () => openEdit(p), text: '✎' }),
+          el('button', { class: 'icon-btn danger', type: 'button', title: 'Sil', 'aria-label': 'Sil', onclick: () => removeProduct(p), text: '✕' })
+        )
+      )
+    );
+  }
+
+  async function moveProduct(p, dir) {
+    const list = productsOf(p.category_id);
+    const i = list.indexOf(p);
+    const j = i + dir;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    list.forEach((item, k) => (item.sort_order = k + 1));
+    renderProducts();
+    const r = await run(() => api('POST', '/products/reorder', { ids: list.map((x) => x.id) }));
+    if (!r) await run(loadData);
+  }
+
+  async function removeProduct(p) {
+    const ok = await confirmDialog({
+      title: 'Ürün silinsin mi?',
+      text: `“${p.name}” kalıcı olarak silinecek. Bu işlem geri alınamaz.\n\nGeçici olarak gizlemek isterseniz “Menüde” anahtarını kapatabilirsiniz.`,
+    });
+    if (!ok) return;
+    const r = await run(() => api('DELETE', `/products/${p.id}`), 'Ürün silindi');
+    if (r) {
+      state.products = state.products.filter((x) => x.id !== p.id);
+      state.selected.delete(p.id);
+      state.priceDraft.delete(p.id);
+      renderProducts();
+      renderPrices();
+      renderCategories();
+    }
+  }
+
+  $('#product-add-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const price = inputToPrice(f.price.value);
+    if (price === null) { toast('Geçerli bir fiyat girin (ör. 450 veya 450,50).', 'error'); f.price.focus(); return; }
+    const btn = f.querySelector('button[type="submit"]');
+    btn.disabled = true;
+    const r = await run(() => api('POST', '/products', {
+      name: f.name.value, price, category_id: Number(f.category_id.value), description: f.description.value,
+    }));
+    btn.disabled = false;
+    if (r) {
+      state.products.push(r.product);
+      toast(`${r.product.name} eklendi`);
+      f.name.value = ''; f.price.value = ''; f.description.value = '';
+      f.name.focus();
+      renderProducts(); renderPrices(); renderCategories();
+    }
+  });
+
+  // Düzenleme penceresi
+  let editing = null;
+  function openEdit(p) {
+    editing = p;
+    const f = $('#edit-form');
+    f.name.value = p.name;
+    f.price.value = priceToInput(p.price);
+    f.category_id.replaceChildren(...categoryOptions(p.category_id));
+    f.category_id.value = String(p.category_id);
+    f.description.value = p.description || '';
+    $('#edit-dialog').showModal();
+    f.name.focus();
+  }
+  $('#edit-cancel').addEventListener('click', () => $('#edit-dialog').close());
+  $('#edit-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!editing) return;
+    const f = e.currentTarget;
+    const price = inputToPrice(f.price.value);
+    if (price === null) { toast('Geçerli bir fiyat girin.', 'error'); return; }
+    const r = await run(() => api('PUT', `/products/${editing.id}`, {
+      name: f.name.value, price, category_id: Number(f.category_id.value), description: f.description.value,
+    }), 'Ürün güncellendi');
+    if (r) {
+      Object.assign(editing, r.product);
+      state.priceDraft.delete(editing.id);
+      $('#edit-dialog').close();
+      renderProducts(); renderPrices(); renderCategories();
+    }
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* Kategoriler                                                       */
+  /* ---------------------------------------------------------------- */
+
+  function renderCategories() {
+    const ul = $('#category-list');
+    if (!state.categories.length) {
+      ul.replaceChildren(el('li', { class: 'empty', text: 'Henüz kategori yok.' }));
+      return;
+    }
+    ul.replaceChildren(...state.categories.map((c, i) => {
+      const input = el('input', { class: 'input', value: c.name, maxlength: '50', 'aria-label': 'Kategori adı' });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
+      input.addEventListener('change', async () => {
+        const name = input.value.trim();
+        if (!name) { input.value = c.name; toast('Kategori adı boş olamaz.', 'error'); return; }
+        const r = await run(() => api('PUT', `/categories/${c.id}`, { name }), 'Kategori adı güncellendi');
+        if (r) { Object.assign(c, r.category); renderCategorySelects(); renderProducts(); renderPrices(); }
+        else input.value = c.name;
+      });
+      const count = state.products.filter((p) => p.category_id === c.id).length;
+      return el('li', { class: 'cat-item' },
+        input,
+        el('span', { class: 'cnt', text: `${count} ürün` }),
+        el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Yukarı taşı', title: 'Yukarı taşı', disabled: i === 0, onclick: () => moveCategory(i, -1), text: '↑' }),
+        el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Aşağı taşı', title: 'Aşağı taşı', disabled: i === state.categories.length - 1, onclick: () => moveCategory(i, 1), text: '↓' }),
+        el('button', { class: 'icon-btn danger', type: 'button', 'aria-label': 'Sil', title: 'Sil', onclick: () => removeCategory(c, count), text: '✕' })
+      );
+    }));
+  }
+
+  async function moveCategory(i, dir) {
+    const j = i + dir;
+    const list = state.categories;
+    [list[i], list[j]] = [list[j], list[i]];
+    list.forEach((c, k) => (c.sort_order = k + 1));
+    renderCategories(); renderCategorySelects(); renderProducts(); renderPrices();
+    const r = await run(() => api('POST', '/categories/reorder', { ids: list.map((c) => c.id) }));
+    if (!r) await run(loadData);
+  }
+
+  async function removeCategory(c, count) {
+    const ok = await confirmDialog({
+      title: 'Kategori silinsin mi?',
+      text: count
+        ? `“${c.name}” kategorisi ve içindeki ${count} ürün kalıcı olarak silinecek. Bu işlem geri alınamaz.`
+        : `“${c.name}” kategorisi kalıcı olarak silinecek.`,
+    });
+    if (!ok) return;
+    const r = await run(() => api('DELETE', `/categories/${c.id}`), 'Kategori silindi');
+    if (r) await run(loadData);
+  }
+
+  $('#category-add-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const r = await run(() => api('POST', '/categories', { name: f.name.value }));
+    if (r) {
+      state.categories.push(r.category);
+      toast(`${r.category.name} eklendi`);
+      f.reset();
+      renderCategories(); renderCategorySelects(); renderProducts(); renderPrices();
+    }
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* Fiyatlar                                                          */
+  /* ---------------------------------------------------------------- */
+
+  function bulkParams() {
+    const pct = Number(String($('#bulk-percent').value).replace(',', '.'));
+    const unit = { none: 1, '1': 100, '5': 500, '10': 1000 }[$('#bulk-rounding').value];
+    return { pct, unit, valid: Number.isFinite(pct) && pct !== 0 && pct >= -90 && pct <= 500 };
+  }
+  const applyPct = (k, pct, unit) => Math.max(0, Math.round((k * (100 + pct)) / 100 / unit) * unit);
+
+  function renderPrices() {
+    const wrap = $('#price-list');
+    const { pct, unit, valid } = bulkParams();
+    const groups = state.categories.map((cat) => {
+      const items = productsOf(cat.id);
+      const allSel = items.length > 0 && items.every((p) => state.selected.has(p.id));
+      const catBox = el('input', { type: 'checkbox', checked: allSel, disabled: !items.length, 'aria-label': `${cat.name} tümünü seç` });
+      catBox.addEventListener('change', () => {
+        items.forEach((p) => (catBox.checked ? state.selected.add(p.id) : state.selected.delete(p.id)));
+        renderPrices();
+      });
+      const g = el('div', { class: 'group' },
+        el('div', { class: 'group-head' },
+          el('label', null, catBox, el('span', { class: 'group-title', text: cat.name })),
+          el('span', { class: 'group-count', text: `${items.length} ürün` })
+        )
+      );
+      for (const p of items) {
+        const box = el('input', { type: 'checkbox', checked: state.selected.has(p.id), 'aria-label': `${p.name} seç` });
+        box.addEventListener('change', () => { box.checked ? state.selected.add(p.id) : state.selected.delete(p.id); renderPrices(); });
+        const draft = state.priceDraft.get(p.id);
+        const input = el('input', { class: 'input price-input', inputmode: 'decimal', value: priceToInput(draft ?? p.price), 'aria-label': `${p.name} fiyatı` });
+        input.addEventListener('input', () => {
+          const k = inputToPrice(input.value);
+          if (k !== null && k !== p.price) state.priceDraft.set(p.id, k);
+          else state.priceDraft.delete(p.id);
+          row.classList.toggle('dirty', state.priceDraft.has(p.id));
+          updateSaveBar();
+        });
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); savePriceDraft(); } });
+        const showPreview = valid && state.selected.has(p.id);
+        const row = el('div', { class: 'price-row' + (state.priceDraft.has(p.id) ? ' dirty' : '') },
+          box,
+          el('div', { class: 'nm' }, p.name,
+            el('small', null,
+              !p.is_active ? 'Pasif · ' : '',
+              p.is_sold_out ? 'Tükendi · ' : '',
+              'Şu an ' + formatPrice(p.price),
+              showPreview ? el('span', { class: 'preview', text: ' → ' + formatPrice(applyPct(p.price, pct, unit)) }) : null
+            )
+          ),
+          el('div', { class: 'price-wrap' }, input, el('span', { class: 'cur', text: '₺' }))
+        );
+        g.append(row);
+      }
+      if (!items.length) g.append(el('p', { class: 'empty', text: 'Bu kategoride ürün yok.' }));
+      return g;
+    });
+    wrap.replaceChildren(...(groups.length ? groups : [el('p', { class: 'empty', text: 'Henüz ürün yok.' })]));
+    $('#select-count').textContent = `${state.selected.size} ürün seçili`;
+    updateSaveBar();
+  }
+
+  function updateSaveBar() {
+    const n = state.priceDraft.size;
+    $('#price-savebar').hidden = !(n > 0 && state.tab === 'prices');
+    $('#price-dirty-count').textContent = `${n} fiyat değişikliği kaydedilmedi`;
+  }
+
+  async function savePriceDraft() {
+    if (!state.priceDraft.size) return;
+    const items = [...state.priceDraft].map(([id, price]) => ({ id, price }));
+    const btn = $('#price-save');
+    btn.disabled = true;
+    const r = await run(() => api('POST', '/prices/batch', { items }), `${items.length} fiyat güncellendi`);
+    btn.disabled = false;
+    if (r) {
+      for (const it of items) { const p = state.products.find((x) => x.id === it.id); if (p) p.price = it.price; }
+      state.priceDraft.clear();
+      renderPrices(); renderProducts();
+    }
+  }
+
+  $('#price-save').addEventListener('click', savePriceDraft);
+  $('#price-discard').addEventListener('click', () => { state.priceDraft.clear(); renderPrices(); });
+  $('#select-all').addEventListener('click', () => { state.products.forEach((p) => state.selected.add(p.id)); renderPrices(); });
+  $('#select-none').addEventListener('click', () => { state.selected.clear(); renderPrices(); });
+  $('#bulk-percent').addEventListener('input', renderPricesKeepFocus);
+  $('#bulk-rounding').addEventListener('change', renderPrices);
+
+  function renderPricesKeepFocus() {
+    const active = document.activeElement;
+    renderPrices();
+    if (active && active.id) $('#' + active.id)?.focus();
+  }
+
+  $('#bulk-apply').addEventListener('click', async () => {
+    const { pct, unit, valid } = bulkParams();
+    if (!state.selected.size) { toast('Önce ürün seçin.', 'error'); return; }
+    if (!valid) { toast('Yüzde değeri -90 ile 500 arasında ve sıfırdan farklı olmalı.', 'error'); return; }
+    if (state.priceDraft.size) { toast('Önce kaydedilmemiş fiyat değişikliklerini kaydedin veya vazgeçin.', 'error'); return; }
+    const sample = state.products.find((p) => state.selected.has(p.id));
+    const ok = await confirmDialog({
+      title: 'Toplu fiyat güncellensin mi?',
+      text: `${state.selected.size} ürünün fiyatı %${pct > 0 ? '+' : ''}${String(pct).replace('.', ',')} değiştirilecek.` +
+        (sample ? `\nÖrnek: ${sample.name} ${formatPrice(sample.price)} → ${formatPrice(applyPct(sample.price, pct, unit))}` : ''),
+      okText: 'Uygula',
+      danger: false,
+    });
+    if (!ok) return;
+    const r = await run(() => api('POST', '/prices/bulk', {
+      ids: [...state.selected], percent: pct, rounding: $('#bulk-rounding').value,
+    }), `${state.selected.size} ürünün fiyatı güncellendi`);
+    if (r) {
+      for (const u of r.updated) { const p = state.products.find((x) => x.id === u.id); if (p) p.price = u.price; }
+      $('#bulk-percent').value = '';
+      state.selected.clear();
+      renderPrices(); renderProducts();
+    }
+  });
+
+  window.addEventListener('beforeunload', (e) => {
+    if (state.priceDraft.size) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* Önizleme                                                          */
+  /* ---------------------------------------------------------------- */
+
+  function reloadPreview() {
+    $('#preview-frame').src = '/?onizleme=' + Date.now();
+  }
+  $('#preview-reload').addEventListener('click', reloadPreview);
+
+  /* ---------------------------------------------------------------- */
+  /* Ayarlar                                                           */
+  /* ---------------------------------------------------------------- */
+
+  function renderSettings() {
+    const f = $('#settings-form');
+    for (const k of ['restaurant_name', 'tagline', 'phone', 'address', 'hours', 'footer_note']) f[k].value = state.settings[k] || '';
+    f.show_sold_out.checked = state.settings.show_sold_out === '1';
+  }
+
+  $('#settings-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const body = {};
+    for (const k of ['restaurant_name', 'tagline', 'phone', 'address', 'hours', 'footer_note']) body[k] = f[k].value;
+    body.show_sold_out = f.show_sold_out.checked;
+    const r = await run(() => api('PUT', '/settings', body), 'Ayarlar kaydedildi');
+    if (r) {
+      Object.assign(state.settings, body, { show_sold_out: body.show_sold_out ? '1' : '0' });
+      $('#brand-name').textContent = state.settings.restaurant_name;
+    }
+  });
+
+  $('#password-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    if (f.new_password.value !== f.new_password2.value) { toast('Yeni şifreler eşleşmiyor.', 'error'); return; }
+    const r = await run(() => api('POST', '/password', {
+      current_password: f.current_password.value, new_password: f.new_password.value,
+    }), 'Şifre değiştirildi');
+    if (r) f.reset();
+  });
+
+  // QR kod (yerel kütüphane ile, dış servise bağlanmadan)
+  const menuUrl = () => location.origin + '/';
+  function buildQr() {
+    const qr = window.qrcode(0, 'M');
+    qr.addData(menuUrl());
+    qr.make();
+    return qr;
+  }
+  function renderQr() {
+    $('#qr-url').textContent = menuUrl();
+    if (!window.qrcode) return;
+    const qr = buildQr();
+    const n = qr.getModuleCount();
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `-2 -2 ${n + 4} ${n + 4}`);
+    svg.setAttribute('shape-rendering', 'crispEdges');
+    const bg = document.createElementNS(NS, 'rect');
+    bg.setAttribute('x', '-2'); bg.setAttribute('y', '-2'); bg.setAttribute('width', String(n + 4)); bg.setAttribute('height', String(n + 4)); bg.setAttribute('fill', '#fff');
+    svg.append(bg);
+    const path = document.createElementNS(NS, 'path');
+    let d = '';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
+    path.setAttribute('d', d);
+    path.setAttribute('fill', '#000');
+    svg.append(path);
+    $('#qr-box').replaceChildren(svg);
+  }
+  function download(href, name) {
+    const a = el('a', { href, download: name });
+    document.body.append(a); a.click(); a.remove();
+  }
+  $('#qr-svg').addEventListener('click', () => {
+    const svg = $('#qr-box svg');
+    if (!svg) return;
+    const clone = svg.cloneNode(true);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('width', '1024'); clone.setAttribute('height', '1024');
+    const url = URL.createObjectURL(new Blob([clone.outerHTML], { type: 'image/svg+xml' }));
+    download(url, 'menu-qr.svg');
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  });
+  $('#qr-png').addEventListener('click', () => {
+    if (!window.qrcode) return;
+    const qr = buildQr();
+    const n = qr.getModuleCount();
+    const scale = Math.floor(1200 / (n + 8));
+    const size = (n + 8) * scale;
+    const canvas = el('canvas', { width: size, height: size });
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#000';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) ctx.fillRect((c + 4) * scale, (r + 4) * scale, scale, scale);
+    download(canvas.toDataURL('image/png'), 'menu-qr.png');
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* Başlangıç                                                         */
+  /* ---------------------------------------------------------------- */
+
+  (async function init() {
+    try {
+      const s = await api('GET', '/status');
+      if (s.authenticated) await showApp();
+      else if (s.setup_required) {
+        showAuth('setup', s.setup_enabled ? '' : 'Kurulum anahtarı (SETUP_KEY) henüz tanımlanmamış. README’deki adımları izleyin.');
+      } else showAuth('login');
+    } catch (e) {
+      showAuth('login', e.message);
+    }
+  })();
+})();
