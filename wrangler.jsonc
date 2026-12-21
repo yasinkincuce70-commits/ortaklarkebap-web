@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ortaklar-kebap-menu",
-  "main": "src/index.js",
+  "main": "index.js",
   "compatibility_date": "2025-09-01",
 
   // Statik dosyalar (müşteri menüsü + admin arayüzü).
