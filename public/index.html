@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14110f">
+  <meta name="description" content="Ortaklar Kebap dijital menü – güncel ürünler ve fiyatlar.">
+  <title>Ortaklar Kebap – Menü</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/menu.css">
+</head>
+<body>
+  <header class="hero">
+    <p class="hero-kicker">Menü</p>
+    <h1 class="hero-title" id="restaurant-name">Ortaklar Kebap</h1>
+    <p class="hero-tagline" id="tagline"></p>
+  </header>
+
+  <nav class="cat-nav" id="cat-nav" aria-label="Kategoriler">
+    <div class="cat-nav-inner" id="cat-nav-inner"></div>
+  </nav>
+
+  <main class="menu" id="menu" aria-live="polite">
+    <p class="menu-loading">Menü yükleniyor…</p>
+  </main>
+
+  <footer class="site-footer" id="footer"></footer>
+
+  <!--MENU_DATA-->
+  <script src="/menu.js" defer></script>
+</body>
+</html>

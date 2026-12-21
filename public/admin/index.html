@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#14110f">
+  <title>Yönetim Paneli – Ortaklar Kebap</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+
+  <!-- Giriş / ilk kurulum -->
+  <div class="auth" id="auth-view" hidden>
+    <div class="auth-card">
+      <div class="auth-logo">OK</div>
+      <h1 class="auth-title">Yönetim Paneli</h1>
+
+      <form id="login-form" class="stack" hidden autocomplete="on">
+        <label class="field">
+          <span>Şifre</span>
+          <input type="password" name="password" autocomplete="current-password" required autofocus>
+        </label>
+        <button class="btn btn-primary btn-block" type="submit">Giriş yap</button>
+      </form>
+
+      <form id="setup-form" class="stack" hidden>
+        <p class="hint">İlk kurulum: kurulum anahtarını girin ve yönetici şifrenizi belirleyin.</p>
+        <label class="field">
+          <span>Kurulum anahtarı</span>
+          <input type="password" name="setup_key" autocomplete="off" required>
+        </label>
+        <label class="field">
+          <span>Yeni şifre (en az 8 karakter)</span>
+          <input type="password" name="password" autocomplete="new-password" minlength="8" required>
+        </label>
+        <label class="field">
+          <span>Yeni şifre (tekrar)</span>
+          <input type="password" name="password2" autocomplete="new-password" minlength="8" required>
+        </label>
+        <button class="btn btn-primary btn-block" type="submit">Şifreyi belirle ve giriş yap</button>
+      </form>
+
+      <p class="auth-msg" id="auth-msg" role="alert"></p>
+    </div>
+  </div>
+
+  <!-- Panel -->
+  <div class="app" id="app-view" hidden>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-mark">OK</span>
+        <span class="brand-name" id="brand-name">Ortaklar Kebap</span>
+      </div>
+      <div class="topbar-actions">
+        <a class="btn btn-ghost btn-sm" href="/" target="_blank" rel="noopener">Menüyü aç</a>
+        <button class="btn btn-ghost btn-sm" id="logout-btn" type="button">Çıkış</button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab" role="tab" data-tab="products" type="button">Ürünler</button>
+      <button class="tab" role="tab" data-tab="categories" type="button">Kategoriler</button>
+      <button class="tab" role="tab" data-tab="prices" type="button">Fiyatlar</button>
+      <button class="tab" role="tab" data-tab="preview" type="button">Önizleme</button>
+      <button class="tab" role="tab" data-tab="settings" type="button">Ayarlar</button>
+    </nav>
+
+    <main class="content">
+
+      <!-- ÜRÜNLER -->
+      <section class="panel" data-panel="products" hidden>
+        <form class="card quick-add" id="product-add-form" autocomplete="off">
+          <h2 class="card-title">Yeni ürün ekle</h2>
+          <div class="grid-add">
+            <label class="field f-name"><span>Ürün adı</span><input name="name" maxlength="80" required placeholder="ör. Adana Kebap"></label>
+            <label class="field f-price"><span>Fiyat (₺)</span><input name="price" inputmode="decimal" required placeholder="450"></label>
+            <label class="field f-cat"><span>Kategori</span><select name="category_id" required></select></label>
+            <label class="field f-desc"><span>Açıklama <em>(isteğe bağlı)</em></span><input name="description" maxlength="300" placeholder="ör. Acılı, lavaş ile"></label>
+            <button class="btn btn-primary f-btn" type="submit">Ekle</button>
+          </div>
+        </form>
+
+        <div class="toolbar">
+          <input class="input" type="search" id="product-search" placeholder="Ürün ara…" aria-label="Ürün ara">
+          <select class="input" id="product-filter" aria-label="Kategori filtresi"></select>
+        </div>
+
+        <div id="product-list"></div>
+      </section>
+
+      <!-- KATEGORİLER -->
+      <section class="panel" data-panel="categories" hidden>
+        <form class="card quick-add" id="category-add-form" autocomplete="off">
+          <h2 class="card-title">Yeni kategori ekle</h2>
+          <div class="row-add">
+            <input class="input" name="name" maxlength="50" required placeholder="ör. Tatlılar" aria-label="Kategori adı">
+            <button class="btn btn-primary" type="submit">Ekle</button>
+          </div>
+        </form>
+        <div class="card">
+          <h2 class="card-title">Kategoriler <small>Sıralamayı oklarla değiştirin; ad değişiklikleri kutudan çıkınca kaydedilir.</small></h2>
+          <ul class="cat-list" id="category-list"></ul>
+        </div>
+      </section>
+
+      <!-- FİYATLAR -->
+      <section class="panel" data-panel="prices" hidden>
+        <div class="card bulk">
+          <h2 class="card-title">Toplu fiyat güncelleme</h2>
+          <p class="hint">Aşağıdan ürünleri seçin, yüzdeyi yazın ve uygulayın. İndirim için eksi değer girin (ör. -10).</p>
+          <div class="bulk-row">
+            <label class="field"><span>Yüzde (%)</span><input class="input" id="bulk-percent" inputmode="decimal" placeholder="ör. 10"></label>
+            <label class="field"><span>Yuvarlama</span>
+              <select class="input" id="bulk-rounding">
+                <option value="none">Yuvarlama yok</option>
+                <option value="1">En yakın 1 ₺</option>
+                <option value="5" selected>En yakın 5 ₺</option>
+                <option value="10">En yakın 10 ₺</option>
+              </select>
+            </label>
+            <button class="btn btn-primary" id="bulk-apply" type="button">Seçili ürünlere uygula</button>
+          </div>
+          <div class="bulk-select">
+            <button class="btn btn-ghost btn-sm" id="select-all" type="button">Tümünü seç</button>
+            <button class="btn btn-ghost btn-sm" id="select-none" type="button">Seçimi temizle</button>
+            <span class="muted" id="select-count">0 ürün seçili</span>
+          </div>
+        </div>
+
+        <div id="price-list"></div>
+
+        <div class="savebar" id="price-savebar" hidden>
+          <span id="price-dirty-count"></span>
+          <div>
+            <button class="btn btn-ghost btn-sm" id="price-discard" type="button">Vazgeç</button>
+            <button class="btn btn-primary" id="price-save" type="button">Kaydet</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ÖNİZLEME -->
+      <section class="panel" data-panel="preview" hidden>
+        <div class="preview-bar">
+          <button class="btn btn-ghost btn-sm" id="preview-reload" type="button">Yenile</button>
+          <a class="btn btn-ghost btn-sm" href="/" target="_blank" rel="noopener">Yeni sekmede aç</a>
+        </div>
+        <div class="phone">
+          <iframe id="preview-frame" title="Menü önizleme" loading="lazy"></iframe>
+        </div>
+      </section>
+
+      <!-- AYARLAR -->
+      <section class="panel" data-panel="settings" hidden>
+        <form class="card stack" id="settings-form" autocomplete="off">
+          <h2 class="card-title">Genel ayarlar</h2>
+          <label class="field"><span>Restoran adı</span><input class="input" name="restaurant_name" maxlength="60" required></label>
+          <label class="field"><span>Alt başlık</span><input class="input" name="tagline" maxlength="100" placeholder="ör. Ocakbaşı · Kebap · Izgara"></label>
+          <label class="field"><span>Telefon</span><input class="input" name="phone" maxlength="30" inputmode="tel" placeholder="ör. 0 (212) 000 00 00"></label>
+          <label class="field"><span>Adres</span><input class="input" name="address" maxlength="200"></label>
+          <label class="field"><span>Çalışma saatleri</span><input class="input" name="hours" maxlength="100" placeholder="ör. Her gün 11:00 – 23:00"></label>
+          <label class="field"><span>Menü alt notu</span><input class="input" name="footer_note" maxlength="200" placeholder="ör. Fiyatlarımıza KDV dahildir."></label>
+          <label class="check">
+            <input type="checkbox" name="show_sold_out">
+            <span>Tükenen ürünleri gizlemek yerine menüde “Tükendi” etiketiyle göster</span>
+          </label>
+          <div><button class="btn btn-primary" type="submit">Ayarları kaydet</button></div>
+        </form>
+
+        <div class="card">
+          <h2 class="card-title">QR kod</h2>
+          <p class="hint">Masalara koyacağınız QR kod. Menü adresi: <strong id="qr-url"></strong></p>
+          <div class="qr-wrap">
+            <div class="qr-box" id="qr-box"></div>
+            <div class="stack">
+              <button class="btn btn-primary" id="qr-png" type="button">PNG indir (baskı için)</button>
+              <button class="btn btn-ghost" id="qr-svg" type="button">SVG indir</button>
+            </div>
+          </div>
+        </div>
+
+        <form class="card stack" id="password-form" autocomplete="off">
+          <h2 class="card-title">Şifre değiştir</h2>
+          <label class="field"><span>Mevcut şifre</span><input class="input" type="password" name="current_password" autocomplete="current-password" required></label>
+          <label class="field"><span>Yeni şifre (en az 8 karakter)</span><input class="input" type="password" name="new_password" autocomplete="new-password" minlength="8" required></label>
+          <label class="field"><span>Yeni şifre (tekrar)</span><input class="input" type="password" name="new_password2" autocomplete="new-password" minlength="8" required></label>
+          <div><button class="btn btn-primary" type="submit">Şifreyi değiştir</button></div>
+          <p class="hint">Şifre değişince diğer cihazlardaki oturumlar kapatılır.</p>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- Onay penceresi -->
+  <dialog class="modal" id="confirm-dialog">
+    <form method="dialog" class="modal-body">
+      <h3 class="modal-title" id="confirm-title">Emin misiniz?</h3>
+      <p class="modal-text" id="confirm-text"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" value="cancel" type="submit">Vazgeç</button>
+        <button class="btn btn-danger" value="ok" id="confirm-ok" type="submit">Sil</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Ürün düzenleme -->
+  <dialog class="modal" id="edit-dialog">
+    <form class="modal-body stack" id="edit-form" autocomplete="off">
+      <h3 class="modal-title">Ürünü düzenle</h3>
+      <label class="field"><span>Ürün adı</span><input class="input" name="name" maxlength="80" required></label>
+      <label class="field"><span>Fiyat (₺)</span><input class="input" name="price" inputmode="decimal" required></label>
+      <label class="field"><span>Kategori</span><select class="input" name="category_id" required></select></label>
+      <label class="field"><span>Açıklama <em>(isteğe bağlı)</em></span><textarea class="input" name="description" maxlength="300" rows="3"></textarea></label>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" type="button" id="edit-cancel">Vazgeç</button>
+        <button class="btn btn-primary" type="submit">Kaydet</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="/admin/qrcode.js" defer></script>
+  <script src="/admin/admin.js" defer></script>
+</body>
+</html>
