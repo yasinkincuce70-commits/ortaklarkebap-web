@@ -20,7 +20,7 @@
       "binding": "DB",
       "database_name": "ortaklar-kebap-db",
       // `npx wrangler d1 create ortaklar-kebap-db` komutunun verdiği ID'yi buraya yazın.
-      "database_id": "BURAYA_D1_DATABASE_ID_YAZIN",
+      "database_id": "29dc0701-18d9-493c-9553-3cd8388ea46c",
       "migrations_dir": "migrations"
     }
   ],
