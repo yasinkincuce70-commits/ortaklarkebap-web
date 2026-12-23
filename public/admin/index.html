@@ -208,6 +208,19 @@
   <dialog class="modal" id="edit-dialog">
     <form class="modal-body stack" id="edit-form" autocomplete="off">
       <h3 class="modal-title">Ürünü düzenle</h3>
+      <div class="field">
+        <span>Görsel <em>(isteğe bağlı)</em></span>
+        <div class="img-manage">
+          <div class="img-preview" id="edit-img-preview"><span>Görsel yok</span></div>
+          <div class="img-actions">
+            <button class="btn btn-ghost btn-sm" type="button" id="img-pick">Görsel seç</button>
+            <button class="btn btn-ghost btn-sm" type="button" id="img-remove" hidden>Kaldır</button>
+            <a class="btn btn-ghost btn-sm" id="img-download" hidden download>Platform için indir</a>
+          </div>
+        </div>
+        <p class="hint">Görsel 2000 × 1400 piksel JPEG olarak kaydedilir (Trendyol Go ve Yemeksepeti ile uyumlu). Görsel seçince hemen kaydedilir.</p>
+        <input type="file" id="img-file" accept="image/*" hidden>
+      </div>
       <label class="field"><span>Ürün adı</span><input class="input" name="name" maxlength="80" required></label>
       <label class="field" id="edit-price-field"><span>Fiyat (₺)</span><input class="input" name="price" inputmode="decimal" required></label>
       <div class="field portions-field">
@@ -226,6 +239,21 @@
         <button class="btn btn-primary" type="submit">Kaydet</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Görsel kadrajlama -->
+  <dialog class="modal modal-wide" id="crop-dialog">
+    <div class="modal-body stack">
+      <h3 class="modal-title">Kadrajı ayarlayın</h3>
+      <p class="hint">Görseli sürükleyerek kaydırın, alttaki çubukla yakınlaştırın. Çerçevenin içi kaydedilir.</p>
+      <div class="crop-frame" id="crop-frame"><canvas id="crop-canvas"></canvas></div>
+      <label class="field"><span>Yakınlaştırma</span><input type="range" id="crop-zoom" min="1" max="4" step="0.01" value="1"></label>
+      <p class="crop-warn" id="crop-warn" hidden></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" type="button" id="crop-cancel">Vazgeç</button>
+        <button class="btn btn-primary" type="button" id="crop-save">Görseli kaydet</button>
+      </div>
+    </div>
   </dialog>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>

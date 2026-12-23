@@ -69,6 +69,7 @@ async function route(request, env, ctx) {
   const method = request.method;
 
   if (path === '/api/menu' && method === 'GET') return getPublicMenu(request, env);
+  if (path.startsWith('/img/') && (method === 'GET' || method === 'HEAD')) return serveImage(request, env, path);
   if (path.startsWith('/api/admin/')) return routeAdmin(request, env, url, ctx);
   if (path.startsWith('/api/')) throw new HttpError(404, 'Bulunamadı.');
 
@@ -102,13 +103,16 @@ async function routeAdmin(request, env, url, ctx) {
   if (path === '/categories/reorder' && method === 'POST') return reorderCategories(request, env);
   let m = path.match(/^\/categories\/(\d+)$/);
   if (m && method === 'PUT') return updateCategory(request, env, Number(m[1]));
-  if (m && method === 'DELETE') return deleteCategory(env, Number(m[1]));
+  if (m && method === 'DELETE') return deleteCategory(env, ctx, Number(m[1]));
 
   if (path === '/products' && method === 'POST') return createProduct(request, env);
   if (path === '/products/reorder' && method === 'POST') return reorderProducts(request, env);
   m = path.match(/^\/products\/(\d+)$/);
   if (m && method === 'PUT') return updateProduct(request, env, Number(m[1]));
-  if (m && method === 'DELETE') return deleteProduct(env, Number(m[1]));
+  if (m && method === 'DELETE') return deleteProduct(env, ctx, Number(m[1]));
+  m = path.match(/^\/products\/(\d+)\/image$/);
+  if (m && method === 'POST') return uploadProductImage(request, env, ctx, Number(m[1]));
+  if (m && method === 'DELETE') return deleteProductImage(env, ctx, Number(m[1]));
 
   if (path === '/prices/batch' && method === 'POST') return batchPrices(request, env);
   if (path === '/prices/bulk' && method === 'POST') return bulkPercent(request, env);
@@ -128,7 +132,7 @@ async function loadMenu(env) {
     env.DB.prepare('SELECT key, value FROM settings'),
     env.DB.prepare('SELECT id, name FROM categories ORDER BY sort_order, id'),
     env.DB.prepare(
-      `SELECT id, category_id, name, description, price_kurus, is_sold_out, portions
+      `SELECT id, category_id, name, description, price_kurus, is_sold_out, portions, image_key
          FROM products
         WHERE is_active = 1
         ORDER BY sort_order, id`
@@ -150,6 +154,7 @@ async function loadMenu(env) {
       description: p.description,
       price: p.price_kurus,
       portions: readPortions(p.portions),
+      image: p.image_key || '',
       sold_out: p.is_sold_out === 1,
     });
   }
@@ -333,9 +338,10 @@ function verifySameOrigin(request, url) {
   const origin = request.headers.get('Origin');
   if (origin && origin !== url.origin) throw new HttpError(403, 'Geçersiz istek kaynağı.');
   if (request.method !== 'DELETE') {
-    const ct = request.headers.get('Content-Type') || '';
-    if (!ct.toLowerCase().startsWith('application/json')) {
-      throw new HttpError(415, 'İstek JSON formatında olmalıdır.');
+    const ct = (request.headers.get('Content-Type') || '').toLowerCase();
+    const isImageUpload = /^\/api\/admin\/products\/\d+\/image$/.test(url.pathname);
+    if (isImageUpload ? !ct.startsWith('multipart/form-data') : !ct.startsWith('application/json')) {
+      throw new HttpError(415, 'İstek biçimi geçersiz.');
     }
   }
 }
@@ -349,7 +355,7 @@ async function adminData(env) {
     env.DB.prepare('SELECT key, value FROM settings'),
     env.DB.prepare('SELECT id, name, sort_order FROM categories ORDER BY sort_order, id'),
     env.DB.prepare(
-      `SELECT id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions
+      `SELECT id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions, image_key
          FROM products ORDER BY sort_order, id`
     ),
   ]);
@@ -404,13 +410,19 @@ async function updateCategory(request, env, id) {
   return json({ category: res.results[0] });
 }
 
-async function deleteCategory(env, id) {
+async function deleteCategory(env, ctx, id) {
+  const { results: imgs } = await env.DB.prepare(
+    "SELECT image_key FROM products WHERE category_id = ? AND image_key != ''"
+  )
+    .bind(id)
+    .all();
   const [, res] = await env.DB.batch([
     env.DB.prepare('DELETE FROM products WHERE category_id = ?').bind(id),
     env.DB.prepare('DELETE FROM categories WHERE id = ?').bind(id),
     bumpVersion(env),
   ]);
   if (!res.meta.changes) throw new HttpError(404, 'Kategori bulunamadı.');
+  for (const r of imgs) removeImageFiles(env, ctx, r.image_key);
   return json({ ok: true });
 }
 
@@ -442,7 +454,7 @@ async function createProduct(request, env) {
     env.DB.prepare(
       `INSERT INTO products (category_id, name, description, price_kurus, sort_order, portions)
        VALUES (?, ?, ?, ?, ?, ?)
-       RETURNING id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions`
+       RETURNING id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions, image_key`
     ).bind(categoryId, name, description, price, max.m + 1, JSON.stringify(portions)),
     bumpVersion(env),
   ]);
@@ -509,20 +521,134 @@ async function updateProduct(request, env, id) {
   const [res] = await env.DB.batch([
     env.DB.prepare(
       `UPDATE products SET ${sets.join(', ')} WHERE id = ?
-       RETURNING id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions`
+       RETURNING id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions, image_key`
     ).bind(...binds, id),
     bumpVersion(env),
   ]);
   return json({ product: normalizeProduct(res.results[0]) });
 }
 
-async function deleteProduct(env, id) {
+async function deleteProduct(env, ctx, id) {
   const [res] = await env.DB.batch([
-    env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id),
+    env.DB.prepare('DELETE FROM products WHERE id = ? RETURNING image_key').bind(id),
     bumpVersion(env),
   ]);
-  if (!res.meta.changes) throw new HttpError(404, 'Ürün bulunamadı.');
+  if (!res.results.length) throw new HttpError(404, 'Ürün bulunamadı.');
+  removeImageFiles(env, ctx, res.results[0].image_key);
   return json({ ok: true });
+}
+
+/* --- Görseller (R2) --- */
+
+// Tarayıcıda kırpılıp hazırlanan üç boyut. Ölçüler sunucuda da doğrulanır.
+const IMAGE_SIZES = {
+  thumb: { w: 400, h: 280, maxBytes: 400 * 1024 },
+  display: { w: 1200, h: 840, maxBytes: 2 * 1024 * 1024 },
+  full: { w: 2000, h: 1400, maxBytes: 10 * 1024 * 1024 }, // Uber Eats (Trendyol Go) üst sınırı 10 MB
+};
+const IMAGE_KEY_RE = /^[0-9a-f]{20}$/;
+
+function imagesBinding(env) {
+  if (!env.IMAGES) throw new HttpError(503, 'Görsel depolama (R2) henüz bağlanmamış.');
+  return env.IMAGES;
+}
+
+function removeImageFiles(env, ctx, key) {
+  if (!key || !IMAGE_KEY_RE.test(key) || !env.IMAGES) return;
+  ctx.waitUntil(env.IMAGES.delete(Object.keys(IMAGE_SIZES).map((s) => `p/${key}/${s}.jpg`)).catch(() => {}));
+}
+
+/** JPEG başlığından genişlik/yüksekliği okur; JPEG değilse null döner. */
+export function jpegSize(bytes) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 9 < bytes.length) {
+    if (bytes[i] !== 0xff) return null;
+    const marker = bytes[i + 1];
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+    const len = (bytes[i + 2] << 8) | bytes[i + 3];
+    // SOF0..SOF15 (DHT/JPG/DAC hariç)
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      return { h: (bytes[i + 5] << 8) | bytes[i + 6], w: (bytes[i + 7] << 8) | bytes[i + 8] };
+    }
+    i += 2 + len;
+  }
+  return null;
+}
+
+async function uploadProductImage(request, env, ctx, id) {
+  const bucket = imagesBinding(env);
+  const len = Number(request.headers.get('Content-Length') || 0);
+  if (len > 14 * 1024 * 1024) throw new HttpError(413, 'Görsel çok büyük.');
+  const current = await env.DB.prepare('SELECT image_key FROM products WHERE id = ?').bind(id).first();
+  if (!current) throw new HttpError(404, 'Ürün bulunamadı.');
+
+  let form;
+  try {
+    form = await request.formData();
+  } catch {
+    throw new HttpError(400, 'Geçersiz görsel yüklemesi.');
+  }
+  const files = {};
+  for (const [size, spec] of Object.entries(IMAGE_SIZES)) {
+    const f = form.get(size);
+    if (!f || typeof f === 'string') throw new HttpError(400, 'Görsel dosyası eksik.');
+    if (f.size > spec.maxBytes) throw new HttpError(413, 'Görsel dosyası çok büyük.');
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    const dim = jpegSize(bytes);
+    if (!dim) throw new HttpError(400, 'Görsel JPEG formatında olmalıdır.');
+    if (dim.w !== spec.w || dim.h !== spec.h) throw new HttpError(400, 'Görsel ölçüleri hatalı.');
+    files[size] = bytes;
+  }
+
+  const key = randomHex(10);
+  await Promise.all(
+    Object.entries(files).map(([size, bytes]) =>
+      bucket.put(`p/${key}/${size}.jpg`, bytes, {
+        httpMetadata: { contentType: 'image/jpeg', cacheControl: 'public, max-age=31536000, immutable' },
+      })
+    )
+  );
+  const [res] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE products SET image_key = ?, updated_at = datetime('now') WHERE id = ?
+       RETURNING id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions, image_key`
+    ).bind(key, id),
+    bumpVersion(env),
+  ]);
+  if (!res.results.length) {
+    removeImageFiles(env, ctx, key);
+    throw new HttpError(404, 'Ürün bulunamadı.');
+  }
+  removeImageFiles(env, ctx, current.image_key); // eski görseli sil
+  return json({ product: normalizeProduct(res.results[0]) });
+}
+
+async function deleteProductImage(env, ctx, id) {
+  const current = await env.DB.prepare('SELECT image_key FROM products WHERE id = ?').bind(id).first();
+  if (!current) throw new HttpError(404, 'Ürün bulunamadı.');
+  const [res] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE products SET image_key = '', updated_at = datetime('now') WHERE id = ?
+       RETURNING id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions, image_key`
+    ).bind(id),
+    bumpVersion(env),
+  ]);
+  removeImageFiles(env, ctx, current.image_key);
+  return json({ product: normalizeProduct(res.results[0]) });
+}
+
+async function serveImage(request, env, path) {
+  const m = path.match(/^\/img\/([0-9a-f]{20})\/(thumb|display|full)\.jpg$/);
+  if (!m || !env.IMAGES) throw new HttpError(404, 'Bulunamadı.');
+  const obj = await env.IMAGES.get(`p/${m[1]}/${m[2]}.jpg`, { onlyIf: request.headers });
+  if (!obj) throw new HttpError(404, 'Bulunamadı.');
+  const headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  headers.set('ETag', obj.httpEtag);
+  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers });
+  return new Response(request.method === 'HEAD' ? null : obj.body, { headers });
 }
 
 async function reorderProducts(request, env) {

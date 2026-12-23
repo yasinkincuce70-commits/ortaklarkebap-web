@@ -187,6 +187,58 @@ const html2 = (await req('GET', '/', undefined, { noCookie: true })).data;
 check('Porsiyon adında XSS kaçırılmış', xssP.status === 200 && !html2.includes('<script>x</script>'));
 await req('PUT', '/api/admin/products/2', { portions: [], price: '455' });
 
+console.log('Görseller');
+// Sadece başlık içeren küçük JPEG (FFD8 + SOF0 + FFD9) – ölçü doğrulaması için yeterli
+const fakeJpeg = (w, h) => new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, h >> 8, h & 255, w >> 8, w & 255, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]);
+const imgForm = (sizes) => {
+  const fd = new FormData();
+  for (const [k, [w, h]] of Object.entries(sizes)) fd.append(k, new Blob([fakeJpeg(w, h)], { type: 'image/jpeg' }), k + '.jpg');
+  return fd;
+};
+const okSizes = { full: [2000, 1400], display: [1200, 840], thumb: [400, 280] };
+const upload = (id, fd, withCookie = true) => fetch(BASE + `/api/admin/products/${id}/image`, { method: 'POST', body: fd, headers: withCookie ? { Cookie: cookie } : {} });
+res = await upload(3, imgForm(okSizes), false);
+check('Oturumsuz görsel yükleme → 401', res.status === 401);
+res = await upload(3, imgForm({ ...okSizes, full: [1000, 700] }));
+check('Yanlış ölçülü görsel reddedilir', res.status === 400);
+{
+  const fd = imgForm({ display: [1200, 840], thumb: [400, 280] });
+  fd.append('full', new Blob(['<svg/>'], { type: 'image/jpeg' }), 'full.jpg');
+  res = await upload(3, fd);
+  check('JPEG olmayan dosya reddedilir', res.status === 400);
+}
+res = await upload(3, imgForm(okSizes));
+let up = await res.json();
+check('Görsel yüklendi', res.status === 200 && /^[0-9a-f]{20}$/.test(up.product.image_key), up);
+const key1 = up.product.image_key;
+m = await menu();
+check('Görsel menüde', findP(m, 'Beyti Sarma').image === key1);
+res = await fetch(BASE + `/img/${key1}/full.jpg`);
+check('Görsel sunuluyor (full, immutable önbellek)', res.status === 200 && res.headers.get('content-type') === 'image/jpeg' && /immutable/.test(res.headers.get('cache-control') || ''));
+res = await fetch(BASE + `/img/${key1}/thumb.jpg`);
+check('Küçük görsel sunuluyor', res.status === 200);
+res = await upload(3, imgForm(okSizes));
+up = await res.json();
+const key2 = up.product.image_key;
+await new Promise((r) => setTimeout(r, 300));
+res = await fetch(BASE + `/img/${key1}/full.jpg`);
+check('Görsel değişince eskisi silindi', key2 !== key1 && res.status === 404);
+res = await fetch(BASE + '/img/../x.jpg');
+check('Geçersiz görsel yolu → 404', res.status === 404);
+r = await req('DELETE', '/api/admin/products/3/image');
+m = await menu();
+await new Promise((r) => setTimeout(r, 300));
+res = await fetch(BASE + `/img/${key2}/full.jpg`);
+check('Görsel kaldırıldı', r.status === 200 && findP(m, 'Beyti Sarma').image === '' && res.status === 404);
+r = await req('POST', '/api/admin/products', { name: 'Görselli Silinecek', price: '10', category_id: 1 });
+const gid = r.data.product.id;
+res = await upload(gid, imgForm(okSizes));
+const key3 = (await res.json()).product.image_key;
+await req('DELETE', `/api/admin/products/${gid}`);
+await new Promise((r) => setTimeout(r, 300));
+res = await fetch(BASE + `/img/${key3}/full.jpg`);
+check('Ürün silinince görseli de silindi', res.status === 404);
+
 console.log('Güvenlik');
 const xss = '<img src=x onerror=alert(1)></script><script>alert(2)</script>';
 r = await req('POST', '/api/admin/products', { name: xss.slice(0, 80), price: 1, category_id: 1 });

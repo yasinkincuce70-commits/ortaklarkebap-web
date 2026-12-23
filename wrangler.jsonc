@@ -25,6 +25,11 @@
     }
   ],
 
+  // Ürün görselleri (Cloudflare R2)
+  "r2_buckets": [
+    { "binding": "IMAGES", "bucket_name": "ortaklar-kebap-images" }
+  ],
+
   "observability": { "enabled": true }
 
   // Alan adı bağlamak için (README'deki adımlara bakın) aşağıdaki satırların

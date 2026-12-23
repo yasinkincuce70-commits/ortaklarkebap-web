@@ -79,7 +79,17 @@
             p.description ? el('p', { class: 'item-desc', text: p.description }) : null,
           ];
         }
-        list.append(el('li', { class: 'item' + (p.sold_out ? ' is-sold-out' : '') }, ...body));
+        if (p.image) {
+          // Görsel: küçük hali listede, tıklayınca büyük hali açılır
+          const thumb = el('button', { class: 'item-thumb', type: 'button', 'aria-label': p.name + ' görselini büyüt' },
+            el('img', { src: '/img/' + p.image + '/thumb.jpg', alt: p.name, width: '400', height: '280', loading: 'lazy', decoding: 'async' })
+          );
+          thumb.addEventListener('click', () => openLightbox(p));
+          list.append(el('li', { class: 'item has-img' + (p.sold_out ? ' is-sold-out' : '') },
+            thumb, el('div', { class: 'item-body' }, ...body)));
+        } else {
+          list.append(el('li', { class: 'item' + (p.sold_out ? ' is-sold-out' : '') }, ...body));
+        }
       }
       sections.push(
         el('section', { class: 'cat-section', id: sectionId, 'aria-labelledby': sectionId + '-t' },
@@ -106,6 +116,25 @@
 
     setupScrollSpy();
     setActive(activeId && document.getElementById(activeId) ? activeId : sections[0]?.id);
+  }
+
+  // Büyütülmüş görsel penceresi
+  const lightbox = document.getElementById('lightbox');
+  const lbImg = document.getElementById('lightbox-img');
+  const lbCap = document.getElementById('lightbox-caption');
+  function openLightbox(p) {
+    if (!lightbox || typeof lightbox.showModal !== 'function') { window.open('/img/' + p.image + '/display.jpg', '_blank'); return; }
+    lbImg.src = '/img/' + p.image + '/thumb.jpg'; // anında göster, büyüğü gelince değiştir
+    lbImg.alt = p.name;
+    const big = new Image();
+    big.onload = () => { if (lbImg.alt === p.name) lbImg.src = big.src; };
+    big.src = '/img/' + p.image + '/display.jpg';
+    lbCap.textContent = p.name;
+    lightbox.showModal();
+  }
+  if (lightbox) {
+    lightbox.addEventListener('click', () => lightbox.close()); // her yere dokununca kapanır
+    lightbox.addEventListener('close', () => { lbImg.removeAttribute('src'); lbImg.alt = ''; });
   }
 
   function goTo(sectionId) {

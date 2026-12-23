@@ -187,6 +187,43 @@ body {
   vertical-align: 2px;
 }
 
+/* Ürün görseli */
+.item.has-img { display: grid; grid-template-columns: 104px 1fr; gap: 14px; align-items: start; }
+.item-body { min-width: 0; }
+.item-thumb {
+  appearance: none; border: 0; padding: 0; margin: 2px 0 0; cursor: zoom-in;
+  width: 104px; aspect-ratio: 10 / 7; border-radius: 8px; overflow: hidden;
+  background: var(--cream-2); display: block;
+}
+.item-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.item-thumb:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.item.is-sold-out .item-thumb img { filter: grayscale(1); opacity: .6; }
+@media (min-width: 640px) {
+  .item.has-img { grid-template-columns: 140px 1fr; }
+  .item-thumb { width: 140px; }
+}
+
+/* Büyütülmüş görsel */
+.lightbox {
+  border: 0; padding: 0; margin: auto; background: transparent;
+  max-width: min(96vw, 1200px); max-height: 92vh; overflow: visible;
+}
+.lightbox::backdrop { background: rgba(20, 17, 15, .88); }
+.lightbox-figure { margin: 0; }
+.lightbox-figure img {
+  display: block; width: 100%; max-height: 82vh; object-fit: contain;
+  border-radius: 10px; background: #000; aspect-ratio: 10 / 7;
+}
+.lightbox-figure figcaption {
+  margin-top: 10px; text-align: center; color: var(--cream);
+  font-family: var(--serif); font-size: 18px; font-weight: 600;
+}
+.lightbox-close {
+  position: fixed; top: calc(12px + env(safe-area-inset-top)); right: 12px;
+  width: 44px; height: 44px; border-radius: 50%; border: 0;
+  background: rgba(244, 237, 224, .15); color: var(--cream); font-size: 20px; cursor: pointer;
+}
+
 /* Alt bilgi */
 .site-footer {
   background: var(--ink);

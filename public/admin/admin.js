@@ -356,14 +356,21 @@
     };
 
     return el('div', { class: 'prod' + (off ? ' is-off' : '') },
-      el('div', { class: 'prod-info' },
-        el('div', { class: 'prod-name' }, p.name,
-          el('span', { class: 'badges' },
-            !p.is_active ? el('span', { class: 'badge off', text: 'Pasif' }) : null,
-            p.is_sold_out ? el('span', { class: 'badge sold', text: 'Tükendi' }) : null
-          )
-        ),
-        p.description ? el('div', { class: 'prod-desc', text: p.description }) : null
+      el('div', { class: 'prod-info-wrap' },
+        el('button', {
+          class: 'prod-thumb' + (p.image_key ? ' has-img' : ''), type: 'button',
+          title: p.image_key ? 'Görseli değiştir' : 'Görsel ekle', 'aria-label': `${p.name} görseli`,
+          onclick: () => openEdit(p),
+        }, p.image_key ? el('img', { src: `/img/${p.image_key}/thumb.jpg`, alt: '', loading: 'lazy' }) : '+ Görsel'),
+        el('div', { class: 'prod-info' },
+          el('div', { class: 'prod-name' }, p.name,
+            el('span', { class: 'badges' },
+              !p.is_active ? el('span', { class: 'badge off', text: 'Pasif' }) : null,
+              p.is_sold_out ? el('span', { class: 'badge sold', text: 'Tükendi' }) : null
+            )
+          ),
+          p.description ? el('div', { class: 'prod-desc', text: p.description }) : null
+        )
       ),
       priceBox,
       el('div', { class: 'prod-controls' },
@@ -485,9 +492,247 @@
     f.category_id.replaceChildren(...categoryOptions(p.category_id));
     f.category_id.value = String(p.category_id);
     f.description.value = p.description || '';
+    renderImageSection();
     $('#edit-dialog').showModal();
     f.name.focus();
   }
+
+  /* ---------------------------------------------------------------- */
+  /* Ürün görseli: seç → kadrajla → 3 boyutta JPEG üret → yükle         */
+  /* ---------------------------------------------------------------- */
+
+  const OUT = { full: [2000, 1400, 0.9], display: [1200, 840, 0.86], thumb: [400, 280, 0.82] };
+  const FRAME_RATIO = 1400 / 2000; // 10:7
+  const MIN_SOURCE_W = 1000;       // Yemeksepeti alt sınırı (~1000 × 731)
+  const MIN_FULL_BYTES = 250 * 1024;
+
+  const slug = (s) => s.toLocaleLowerCase('tr-TR')
+    .replace(/ç/g, 'c').replace(/ğ/g, 'g').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ş/g, 's').replace(/ü/g, 'u')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'urun';
+
+  function renderImageSection() {
+    const p = editing;
+    const box = $('#edit-img-preview');
+    if (p.image_key) box.replaceChildren(el('img', { src: `/img/${p.image_key}/display.jpg`, alt: p.name }));
+    else box.replaceChildren(el('span', { text: 'Görsel yok' }));
+    $('#img-pick').textContent = p.image_key ? 'Görseli değiştir' : 'Görsel seç';
+    $('#img-remove').hidden = !p.image_key;
+    const dl = $('#img-download');
+    dl.hidden = !p.image_key;
+    if (p.image_key) { dl.href = `/img/${p.image_key}/full.jpg`; dl.setAttribute('download', `${slug(p.name)}.jpg`); }
+  }
+
+  function afterImageChange(product) {
+    Object.assign(editing, product);
+    renderImageSection();
+    renderProducts();
+  }
+
+  $('#img-pick').addEventListener('click', () => { $('#img-file').value = ''; $('#img-file').click(); });
+  $('#img-file').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    let bmp;
+    try {
+      bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    } catch {
+      try { bmp = await loadViaImg(file); } catch {
+        toast('Bu görsel açılamadı. JPG veya PNG formatında bir fotoğraf deneyin.', 'error');
+        return;
+      }
+    }
+    openCropper(bmp);
+  });
+
+  function loadViaImg(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error()); };
+      img.src = url;
+    });
+  }
+
+  $('#img-remove').addEventListener('click', async () => {
+    const ok = await confirmDialog({ title: 'Görsel kaldırılsın mı?', text: `“${editing.name}” ürününün görseli silinecek.` });
+    if (!ok) return;
+    const r = await run(() => api('DELETE', `/products/${editing.id}/image`), 'Görsel kaldırıldı');
+    if (r) afterImageChange(r.product);
+  });
+
+  // --- Kadrajlama ---
+  const crop = { src: null, sw: 0, sh: 0, base: 1, zoom: 1, x: 0, y: 0, fw: 0, fh: 0 };
+  const cropCanvas = $('#crop-canvas');
+
+  function openCropper(src) {
+    crop.src = src;
+    crop.sw = src.width; crop.sh = src.height;
+    crop.zoom = 1;
+    $('#crop-zoom').value = '1';
+    $('#crop-dialog').showModal();
+    requestAnimationFrame(() => {
+      layoutCrop();
+      // Ortala
+      const s = crop.base;
+      crop.x = (crop.fw - crop.sw * s) / 2;
+      crop.y = (crop.fh - crop.sh * s) / 2;
+      drawCrop();
+    });
+  }
+
+  function layoutCrop() {
+    const rect = $('#crop-frame').getBoundingClientRect();
+    crop.fw = rect.width; crop.fh = rect.width * FRAME_RATIO;
+    const dpr = window.devicePixelRatio || 1;
+    cropCanvas.width = Math.round(crop.fw * dpr);
+    cropCanvas.height = Math.round(crop.fh * dpr);
+    crop.base = Math.max(crop.fw / crop.sw, crop.fh / crop.sh); // çerçeveyi tamamen kaplayacak ölçek
+  }
+
+  function clampCrop() {
+    const s = crop.base * crop.zoom;
+    crop.x = Math.min(0, Math.max(crop.fw - crop.sw * s, crop.x));
+    crop.y = Math.min(0, Math.max(crop.fh - crop.sh * s, crop.y));
+  }
+
+  function drawCrop() {
+    clampCrop();
+    const ctx = cropCanvas.getContext('2d');
+    const dpr = cropCanvas.width / crop.fw;
+    const s = crop.base * crop.zoom;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#222';
+    ctx.fillRect(0, 0, crop.fw, crop.fh);
+    ctx.drawImage(crop.src, crop.x, crop.y, crop.sw * s, crop.sh * s);
+    // Kaynakta kullanılacak genişlik düşükse uyar
+    const usedW = crop.fw / s;
+    const warn = $('#crop-warn');
+    warn.hidden = usedW >= MIN_SOURCE_W;
+    warn.textContent = `Seçilen alan düşük çözünürlüklü (${Math.round(usedW)} px genişlik). Menüde kullanılabilir ama Yemeksepeti en az 1000 px istiyor; daha az yakınlaştırın veya daha büyük bir fotoğraf seçin.`;
+  }
+
+  function zoomTo(z, cx = crop.fw / 2, cy = crop.fh / 2) {
+    const old = crop.base * crop.zoom;
+    crop.zoom = Math.min(4, Math.max(1, z));
+    const now = crop.base * crop.zoom;
+    // Verilen noktayı sabit tutarak yakınlaştır
+    crop.x = cx - ((cx - crop.x) * now) / old;
+    crop.y = cy - ((cy - crop.y) * now) / old;
+    $('#crop-zoom').value = String(crop.zoom);
+    drawCrop();
+  }
+
+  $('#crop-zoom').addEventListener('input', (e) => zoomTo(Number(e.target.value)));
+  const frame = $('#crop-frame');
+  const pointers = new Map();
+  let pinchStart = null;
+  frame.addEventListener('pointerdown', (e) => {
+    frame.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchStart = { d: Math.hypot(a.x - b.x, a.y - b.y), zoom: crop.zoom };
+    }
+  });
+  frame.addEventListener('pointermove', (e) => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2 && pinchStart) {
+      const [a, b] = [...pointers.values()];
+      const rect = frame.getBoundingClientRect();
+      zoomTo(pinchStart.zoom * (Math.hypot(a.x - b.x, a.y - b.y) / pinchStart.d),
+        (a.x + b.x) / 2 - rect.left, (a.y + b.y) / 2 - rect.top);
+    } else if (pointers.size === 1) {
+      crop.x += e.clientX - prev.x;
+      crop.y += e.clientY - prev.y;
+      drawCrop();
+    }
+  });
+  const endPointer = (e) => { pointers.delete(e.pointerId); if (pointers.size < 2) pinchStart = null; };
+  frame.addEventListener('pointerup', endPointer);
+  frame.addEventListener('pointercancel', endPointer);
+  frame.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const rect = frame.getBoundingClientRect();
+    zoomTo(crop.zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08), e.clientX - rect.left, e.clientY - rect.top);
+  }, { passive: false });
+  window.addEventListener('resize', () => {
+    if (!$('#crop-dialog').open) return;
+    const oldFw = crop.fw;
+    layoutCrop();
+    const k = crop.fw / oldFw;
+    crop.x *= k; crop.y *= k;
+    drawCrop();
+  });
+
+  $('#crop-cancel').addEventListener('click', () => $('#crop-dialog').close());
+  $('#crop-dialog').addEventListener('close', () => { if (crop.src && crop.src.close) crop.src.close(); crop.src = null; });
+
+  function canvasToJpeg(canvas, quality) {
+    return new Promise((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Görsel oluşturulamadı.'))), 'image/jpeg', quality));
+  }
+
+  // Büyük oranlı küçültmede kaliteyi korumak için adım adım (en fazla yarıya) küçült
+  function resizeStepwise(source, sx, sy, sw, sh, tw, th) {
+    let cur = source, cx = sx, cy = sy, cw = sw, ch = sh;
+    while (cw / 2 > tw && ch / 2 > th) {
+      const c = document.createElement('canvas');
+      c.width = Math.round(cw / 2); c.height = Math.round(ch / 2);
+      const g = c.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(cur, cx, cy, cw, ch, 0, 0, c.width, c.height);
+      cur = c; cx = 0; cy = 0; cw = c.width; ch = c.height;
+    }
+    const out = document.createElement('canvas');
+    out.width = tw; out.height = th;
+    const g = out.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, tw, th); // şeffaf PNG'lerde beyaz zemin
+    g.drawImage(cur, cx, cy, cw, ch, 0, 0, tw, th);
+    return out;
+  }
+
+  $('#crop-save').addEventListener('click', async () => {
+    if (!crop.src || !editing) return;
+    const btn = $('#crop-save');
+    btn.disabled = true;
+    btn.textContent = 'Kaydediliyor…';
+    try {
+      clampCrop();
+      const s = crop.base * crop.zoom;
+      const sx = -crop.x / s, sy = -crop.y / s, sw = crop.fw / s, sh = crop.fh / s;
+      const full = resizeStepwise(crop.src, sx, sy, sw, sh, OUT.full[0], OUT.full[1]);
+      const display = resizeStepwise(full, 0, 0, full.width, full.height, OUT.display[0], OUT.display[1]);
+      const thumb = resizeStepwise(display, 0, 0, display.width, display.height, OUT.thumb[0], OUT.thumb[1]);
+      const fd = new FormData();
+      // Yemeksepeti'nin en az ~200 KB istediği bildiriliyor: çok sade fotoğraflarda kaliteyi artırarak bu sınırı geç
+      let fullBlob = await canvasToJpeg(full, OUT.full[2]);
+      for (const q of [0.95, 0.98, 1]) {
+        if (fullBlob.size >= MIN_FULL_BYTES) break;
+        fullBlob = await canvasToJpeg(full, q);
+      }
+      fd.append('full', fullBlob, 'full.jpg');
+      fd.append('display', await canvasToJpeg(display, OUT.display[2]), 'display.jpg');
+      fd.append('thumb', await canvasToJpeg(thumb, OUT.thumb[2]), 'thumb.jpg');
+      const res = await fetch(`/api/admin/products/${editing.id}/image`, { method: 'POST', body: fd, credentials: 'same-origin' });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) { $('#crop-dialog').close(); $('#edit-dialog').close(); showAuth('login', data.error || 'Oturum süresi doldu.'); return; }
+      if (!res.ok) throw new Error(data.error || 'Görsel yüklenemedi.');
+      $('#crop-dialog').close();
+      afterImageChange(data.product);
+      toast('Görsel kaydedildi');
+    } catch (err) {
+      toast(err.message || 'Görsel yüklenemedi.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Görseli kaydet';
+    }
+  });
   $('#edit-cancel').addEventListener('click', () => $('#edit-dialog').close());
   $('#edit-form').addEventListener('submit', async (e) => {
     e.preventDefault();
