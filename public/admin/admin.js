@@ -109,12 +109,31 @@
     search: '',
     filter: '',
     selected: new Set(),   // Toplu fiyat için seçili ürünler
-    priceDraft: new Map(), // Fiyatlar sekmesindeki kaydedilmemiş değişiklikler: id → kuruş
+    priceDraft: new Map(),   // Fiyatlar sekmesi, tek fiyatlı ürünler: id → kuruş
+    portionDraft: new Map(), // Fiyatlar sekmesi, porsiyonlu ürünler: id → [kuruş | undefined, ...]
   };
 
   const catById = (id) => state.categories.find((c) => c.id === id);
   const productsOf = (catId) =>
     state.products.filter((p) => p.category_id === catId).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+
+  const hasPortions = (p) => Array.isArray(p.portions) && p.portions.length > 0;
+  const priceSummary = (p) =>
+    hasPortions(p) ? p.portions.map((o) => `${o.name} ${formatPrice(o.price)}`).join(' · ') : formatPrice(p.price);
+
+  // Porsiyon fiyatları için küçük giriş kutuları (etiket + kutu)
+  function portionInputs(p, values, onInput, onCommit) {
+    return el('div', { class: 'portion-inputs' }, ...p.portions.map((o, i) => {
+      const input = el('input', {
+        class: 'input price-input', inputmode: 'decimal', value: priceToInput(values?.[i] ?? o.price),
+        'aria-label': `${p.name} – ${o.name} fiyatı`,
+      });
+      if (onInput) input.addEventListener('input', () => onInput(i, input));
+      if (onCommit) input.addEventListener('change', () => onCommit(i, input));
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
+      return el('label', { class: 'portion-input' }, el('span', { text: o.name }), input, el('span', { class: 'cur', text: '₺' }));
+    }));
+  }
 
   async function loadData() {
     const data = await api('GET', '/data');
@@ -295,6 +314,30 @@
     price.addEventListener('change', commitPrice);
     price.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); price.blur(); } });
 
+    // Porsiyonlu ürün: her porsiyonun fiyatı ayrı kutuda, kutudan çıkınca kaydedilir
+    const commitPortion = async (i, input) => {
+      const k = inputToPrice(input.value);
+      if (k === null) { toast('Geçerli bir fiyat girin (ör. 450 veya 450,50).', 'error'); input.value = priceToInput(p.portions[i].price); return; }
+      if (k === p.portions[i].price) return;
+      const portions = p.portions.map((o, j) => ({ name: o.name, price: j === i ? k : o.price }));
+      input.classList.add('saving');
+      const r = await run(() => api('PUT', `/products/${p.id}`, { portions }));
+      input.classList.remove('saving');
+      if (r) {
+        Object.assign(p, r.product);
+        input.classList.add('saved');
+        setTimeout(() => input.classList.remove('saved'), 1200);
+        toast(`${p.name} – ${p.portions[i].name}: ${formatPrice(p.portions[i].price)}`);
+        state.portionDraft.delete(p.id);
+        renderPrices();
+      } else {
+        input.value = priceToInput(p.portions[i].price);
+      }
+    };
+    const priceBox = hasPortions(p)
+      ? portionInputs(p, null, null, commitPortion)
+      : el('div', { class: 'price-wrap' }, price, el('span', { class: 'cur', text: '₺' }));
+
     const toggle = (label, field, extraClass) => {
       const input = el('input', { type: 'checkbox', checked: p[field] });
       input.addEventListener('change', async () => {
@@ -322,7 +365,7 @@
         ),
         p.description ? el('div', { class: 'prod-desc', text: p.description }) : null
       ),
-      el('div', { class: 'price-wrap' }, price, el('span', { class: 'cur', text: '₺' })),
+      priceBox,
       el('div', { class: 'prod-controls' },
         el('div', { class: 'toggles' }, toggle('Menüde', 'is_active'), toggle('Tükendi', 'is_sold_out', 'sold')),
         el('div', { class: 'actions' },
@@ -358,6 +401,7 @@
       state.products = state.products.filter((x) => x.id !== p.id);
       state.selected.delete(p.id);
       state.priceDraft.delete(p.id);
+      state.portionDraft.delete(p.id);
       renderProducts();
       renderPrices();
       renderCategories();
@@ -386,11 +430,58 @@
 
   // Düzenleme penceresi
   let editing = null;
+  // Düzenleme penceresindeki porsiyon satırları
+  function portionEditorRow(name = '', price = '') {
+    const nameIn = el('input', { class: 'input', maxlength: '30', placeholder: 'ör. 1,5 Porsiyon', value: name, 'aria-label': 'Porsiyon adı' });
+    const priceIn = el('input', { class: 'input price-input', inputmode: 'decimal', placeholder: 'Fiyat', value: price, 'aria-label': 'Porsiyon fiyatı' });
+    const row = el('div', { class: 'portion-edit-row' }, nameIn, priceIn, el('span', { class: 'cur', text: '₺' }),
+      el('button', { class: 'icon-btn danger', type: 'button', 'aria-label': 'Porsiyonu kaldır', title: 'Kaldır', text: '✕',
+        onclick: () => { row.remove(); syncPortionEditor(); } })
+    );
+    return row;
+  }
+  function syncPortionEditor() {
+    const has = $('#edit-portions').children.length > 0;
+    $('#edit-price-field').hidden = has;
+    $('#edit-form').price.required = !has;
+  }
+  $('#portion-add').addEventListener('click', () => {
+    const row = portionEditorRow();
+    $('#edit-portions').append(row);
+    syncPortionEditor();
+    row.querySelector('input').focus();
+  });
+  $('#portion-preset').addEventListener('click', () => {
+    const box = $('#edit-portions');
+    const base = inputToPrice($('#edit-form').price.value);
+    const first = box.children.length === 0 && base !== null ? priceToInput(base) : '';
+    // Mevcut tek fiyat "1 Porsiyon" olarak taşınır
+    box.append(portionEditorRow('Yarım Porsiyon'), portionEditorRow('1 Porsiyon', first), portionEditorRow('1,5 Porsiyon'));
+    syncPortionEditor();
+    box.querySelector('input.price-input').focus();
+  });
+  function readPortionEditor() {
+    const rows = [...$('#edit-portions').children];
+    const out = [];
+    for (const r of rows) {
+      const [nameIn, priceIn] = r.querySelectorAll('input');
+      const name = nameIn.value.trim();
+      const k = inputToPrice(priceIn.value);
+      if (!name && !priceIn.value.trim()) continue; // tamamen boş satırı yok say
+      if (!name) { nameIn.focus(); throw new Error('Porsiyon adı boş olamaz.'); }
+      if (k === null) { priceIn.focus(); throw new Error(`“${name}” için geçerli bir fiyat girin.`); }
+      out.push({ name, price: k });
+    }
+    return out;
+  }
+
   function openEdit(p) {
     editing = p;
     const f = $('#edit-form');
     f.name.value = p.name;
     f.price.value = priceToInput(p.price);
+    $('#edit-portions').replaceChildren(...(p.portions || []).map((o) => portionEditorRow(o.name, priceToInput(o.price))));
+    syncPortionEditor();
     f.category_id.replaceChildren(...categoryOptions(p.category_id));
     f.category_id.value = String(p.category_id);
     f.description.value = p.description || '';
@@ -402,14 +493,19 @@
     e.preventDefault();
     if (!editing) return;
     const f = e.currentTarget;
-    const price = inputToPrice(f.price.value);
-    if (price === null) { toast('Geçerli bir fiyat girin.', 'error'); return; }
-    const r = await run(() => api('PUT', `/products/${editing.id}`, {
-      name: f.name.value, price, category_id: Number(f.category_id.value), description: f.description.value,
-    }), 'Ürün güncellendi');
+    let portions;
+    try { portions = readPortionEditor(); } catch (err) { toast(err.message, 'error'); return; }
+    const body = { name: f.name.value, category_id: Number(f.category_id.value), description: f.description.value, portions };
+    if (!portions.length) {
+      const price = inputToPrice(f.price.value);
+      if (price === null) { toast('Geçerli bir fiyat girin.', 'error'); return; }
+      body.price = price;
+    }
+    const r = await run(() => api('PUT', `/products/${editing.id}`, body), 'Ürün güncellendi');
     if (r) {
       Object.assign(editing, r.product);
       state.priceDraft.delete(editing.id);
+      state.portionDraft.delete(editing.id);
       $('#edit-dialog').close();
       renderProducts(); renderPrices(); renderCategories();
     }
@@ -511,28 +607,46 @@
       for (const p of items) {
         const box = el('input', { type: 'checkbox', checked: state.selected.has(p.id), 'aria-label': `${p.name} seç` });
         box.addEventListener('change', () => { box.checked ? state.selected.add(p.id) : state.selected.delete(p.id); renderPrices(); });
-        const draft = state.priceDraft.get(p.id);
-        const input = el('input', { class: 'input price-input', inputmode: 'decimal', value: priceToInput(draft ?? p.price), 'aria-label': `${p.name} fiyatı` });
-        input.addEventListener('input', () => {
-          const k = inputToPrice(input.value);
-          if (k !== null && k !== p.price) state.priceDraft.set(p.id, k);
-          else state.priceDraft.delete(p.id);
-          row.classList.toggle('dirty', state.priceDraft.has(p.id));
-          updateSaveBar();
-        });
-        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); savePriceDraft(); } });
+        const isDirty = () => state.priceDraft.has(p.id) || state.portionDraft.has(p.id);
+        let priceBox;
+        if (hasPortions(p)) {
+          priceBox = portionInputs(p, state.portionDraft.get(p.id), (i, inp) => {
+            const k = inputToPrice(inp.value);
+            const d = [...(state.portionDraft.get(p.id) || [])];
+            d[i] = k !== null && k !== p.portions[i].price ? k : undefined;
+            if (d.some((v) => v !== undefined)) state.portionDraft.set(p.id, d);
+            else state.portionDraft.delete(p.id);
+            row.classList.toggle('dirty', isDirty());
+            updateSaveBar();
+          });
+        } else {
+          const draft = state.priceDraft.get(p.id);
+          const input = el('input', { class: 'input price-input', inputmode: 'decimal', value: priceToInput(draft ?? p.price), 'aria-label': `${p.name} fiyatı` });
+          input.addEventListener('input', () => {
+            const k = inputToPrice(input.value);
+            if (k !== null && k !== p.price) state.priceDraft.set(p.id, k);
+            else state.priceDraft.delete(p.id);
+            row.classList.toggle('dirty', isDirty());
+            updateSaveBar();
+          });
+          input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); savePriceDraft(); } });
+          priceBox = el('div', { class: 'price-wrap' }, input, el('span', { class: 'cur', text: '₺' }));
+        }
         const showPreview = valid && state.selected.has(p.id);
-        const row = el('div', { class: 'price-row' + (state.priceDraft.has(p.id) ? ' dirty' : '') },
+        const preview = hasPortions(p)
+          ? p.portions.map((o) => formatPrice(applyPct(o.price, pct, unit))).join(' · ')
+          : formatPrice(applyPct(p.price, pct, unit));
+        const row = el('div', { class: 'price-row' + (isDirty() ? ' dirty' : '') },
           box,
           el('div', { class: 'nm' }, p.name,
             el('small', null,
               !p.is_active ? 'Pasif · ' : '',
               p.is_sold_out ? 'Tükendi · ' : '',
-              'Şu an ' + formatPrice(p.price),
-              showPreview ? el('span', { class: 'preview', text: ' → ' + formatPrice(applyPct(p.price, pct, unit)) }) : null
+              hasPortions(p) ? `${p.portions.length} porsiyon` : 'Şu an ' + formatPrice(p.price),
+              showPreview ? el('span', { class: 'preview', text: ' → ' + preview }) : null
             )
           ),
-          el('div', { class: 'price-wrap' }, input, el('span', { class: 'cur', text: '₺' }))
+          priceBox
         );
         g.append(row);
       }
@@ -545,27 +659,36 @@
   }
 
   function updateSaveBar() {
-    const n = state.priceDraft.size;
+    const n = state.priceDraft.size + state.portionDraft.size;
     $('#price-savebar').hidden = !(n > 0 && state.tab === 'prices');
-    $('#price-dirty-count').textContent = `${n} fiyat değişikliği kaydedilmedi`;
+    $('#price-dirty-count').textContent = `${n} üründe kaydedilmemiş fiyat değişikliği var`;
   }
 
   async function savePriceDraft() {
-    if (!state.priceDraft.size) return;
+    if (!state.priceDraft.size && !state.portionDraft.size) return;
     const items = [...state.priceDraft].map(([id, price]) => ({ id, price }));
+    for (const [id, d] of state.portionDraft) {
+      const p = state.products.find((x) => x.id === id);
+      if (p) items.push({ id, portions: p.portions.map((o, i) => ({ name: o.name, price: d[i] ?? o.price })) });
+    }
     const btn = $('#price-save');
     btn.disabled = true;
-    const r = await run(() => api('POST', '/prices/batch', { items }), `${items.length} fiyat güncellendi`);
+    const r = await run(() => api('POST', '/prices/batch', { items }), `${items.length} üründe fiyat güncellendi`);
     btn.disabled = false;
     if (r) {
-      for (const it of items) { const p = state.products.find((x) => x.id === it.id); if (p) p.price = it.price; }
+      for (const it of items) {
+        const p = state.products.find((x) => x.id === it.id);
+        if (!p) continue;
+        if (it.portions) { p.portions = it.portions; p.price = it.portions[0].price; } else p.price = it.price;
+      }
       state.priceDraft.clear();
+      state.portionDraft.clear();
       renderPrices(); renderProducts();
     }
   }
 
   $('#price-save').addEventListener('click', savePriceDraft);
-  $('#price-discard').addEventListener('click', () => { state.priceDraft.clear(); renderPrices(); });
+  $('#price-discard').addEventListener('click', () => { state.priceDraft.clear(); state.portionDraft.clear(); renderPrices(); });
   $('#select-all').addEventListener('click', () => { state.products.forEach((p) => state.selected.add(p.id)); renderPrices(); });
   $('#select-none').addEventListener('click', () => { state.selected.clear(); renderPrices(); });
   $('#bulk-percent').addEventListener('input', renderPricesKeepFocus);
@@ -581,12 +704,13 @@
     const { pct, unit, valid } = bulkParams();
     if (!state.selected.size) { toast('Önce ürün seçin.', 'error'); return; }
     if (!valid) { toast('Yüzde değeri -90 ile 500 arasında ve sıfırdan farklı olmalı.', 'error'); return; }
-    if (state.priceDraft.size) { toast('Önce kaydedilmemiş fiyat değişikliklerini kaydedin veya vazgeçin.', 'error'); return; }
+    if (state.priceDraft.size || state.portionDraft.size) { toast('Önce kaydedilmemiş fiyat değişikliklerini kaydedin veya vazgeçin.', 'error'); return; }
     const sample = state.products.find((p) => state.selected.has(p.id));
     const ok = await confirmDialog({
       title: 'Toplu fiyat güncellensin mi?',
       text: `${state.selected.size} ürünün fiyatı %${pct > 0 ? '+' : ''}${String(pct).replace('.', ',')} değiştirilecek.` +
-        (sample ? `\nÖrnek: ${sample.name} ${formatPrice(sample.price)} → ${formatPrice(applyPct(sample.price, pct, unit))}` : ''),
+        (sample ? `\nÖrnek: ${sample.name} ${hasPortions(sample) ? formatPrice(sample.portions[0].price) : formatPrice(sample.price)} → ${formatPrice(applyPct(hasPortions(sample) ? sample.portions[0].price : sample.price, pct, unit))}` : '') +
+        (state.products.some((p) => state.selected.has(p.id) && hasPortions(p)) ? '\nPorsiyonlu ürünlerde tüm porsiyon fiyatları değişir.' : ''),
       okText: 'Uygula',
       danger: false,
     });
@@ -595,7 +719,10 @@
       ids: [...state.selected], percent: pct, rounding: $('#bulk-rounding').value,
     }), `${state.selected.size} ürünün fiyatı güncellendi`);
     if (r) {
-      for (const u of r.updated) { const p = state.products.find((x) => x.id === u.id); if (p) p.price = u.price; }
+      for (const u of r.updated) {
+        const p = state.products.find((x) => x.id === u.id);
+        if (p) { p.price = u.price; p.portions = u.portions; }
+      }
       $('#bulk-percent').value = '';
       state.selected.clear();
       renderPrices(); renderProducts();
@@ -603,7 +730,7 @@
   });
 
   window.addEventListener('beforeunload', (e) => {
-    if (state.priceDraft.size) { e.preventDefault(); e.returnValue = ''; }
+    if (state.priceDraft.size || state.portionDraft.size) { e.preventDefault(); e.returnValue = ''; }
   });
 
   /* ---------------------------------------------------------------- */

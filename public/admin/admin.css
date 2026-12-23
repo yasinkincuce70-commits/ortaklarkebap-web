@@ -202,3 +202,17 @@ textarea.input { resize: vertical; min-height: 70px; }
 .toast.error { background: var(--danger); color: #fff; }
 
 .empty { text-align: center; color: var(--muted); padding: 30px 10px; }
+
+/* Porsiyonlar */
+.portion-inputs { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.portion-input { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-soft); }
+.portion-input > span:first-child { white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.portion-input .price-input { width: 96px; min-height: 36px; padding: 6px 9px; }
+.portion-input .cur { color: var(--muted); font-weight: 600; }
+.portion-edit-list { display: flex; flex-direction: column; gap: 8px; }
+.portion-edit-list:empty { display: none; }
+.portion-edit-row { display: grid; grid-template-columns: 1fr 100px auto auto; gap: 6px; align-items: center; }
+.portion-edit-row .price-input { width: 100%; }
+.portion-edit-row .cur { color: var(--muted); font-weight: 600; }
+.portion-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.modal { max-height: calc(100vh - 28px); overflow: auto; }

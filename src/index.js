@@ -128,7 +128,7 @@ async function loadMenu(env) {
     env.DB.prepare('SELECT key, value FROM settings'),
     env.DB.prepare('SELECT id, name FROM categories ORDER BY sort_order, id'),
     env.DB.prepare(
-      `SELECT id, category_id, name, description, price_kurus, is_sold_out
+      `SELECT id, category_id, name, description, price_kurus, is_sold_out, portions
          FROM products
         WHERE is_active = 1
         ORDER BY sort_order, id`
@@ -149,6 +149,7 @@ async function loadMenu(env) {
       name: p.name,
       description: p.description,
       price: p.price_kurus,
+      portions: readPortions(p.portions),
       sold_out: p.is_sold_out === 1,
     });
   }
@@ -348,7 +349,7 @@ async function adminData(env) {
     env.DB.prepare('SELECT key, value FROM settings'),
     env.DB.prepare('SELECT id, name, sort_order FROM categories ORDER BY sort_order, id'),
     env.DB.prepare(
-      `SELECT id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out
+      `SELECT id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions
          FROM products ORDER BY sort_order, id`
     ),
   ]);
@@ -360,11 +361,7 @@ async function adminData(env) {
       version: Number(all.menu_version || 1),
       settings,
       categories: catsRes.results,
-      products: prodsRes.results.map((p) => ({
-        ...p,
-        is_active: p.is_active === 1,
-        is_sold_out: p.is_sold_out === 1,
-      })),
+      products: prodsRes.results.map(normalizeProduct),
     },
     200,
     { 'Cache-Control': 'no-store' }
@@ -434,17 +431,19 @@ async function createProduct(request, env) {
   const body = await readJson(request);
   const name = cleanText(body.name, 80, 'Ürün adı', true);
   const description = cleanText(body.description ?? '', 300, 'Açıklama', false);
-  const price = parsePrice(body.price);
+  const portions = parsePortions(body.portions ?? []);
+  // Porsiyon tanımlıysa ilk porsiyonun fiyatı ürünün varsayılan fiyatı olur.
+  const price = portions.length ? portions[0].price : parsePrice(body.price);
   const categoryId = await requireCategory(env, body.category_id);
   const max = await env.DB.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM products WHERE category_id = ?')
     .bind(categoryId)
     .first();
   const [res] = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO products (category_id, name, description, price_kurus, sort_order)
-       VALUES (?, ?, ?, ?, ?)
-       RETURNING id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out`
-    ).bind(categoryId, name, description, price, max.m + 1),
+      `INSERT INTO products (category_id, name, description, price_kurus, sort_order, portions)
+       VALUES (?, ?, ?, ?, ?, ?)
+       RETURNING id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions`
+    ).bind(categoryId, name, description, price, max.m + 1, JSON.stringify(portions)),
     bumpVersion(env),
   ]);
   return json({ product: normalizeProduct(res.results[0]) }, 201);
@@ -465,7 +464,22 @@ async function updateProduct(request, env, id) {
     sets.push('description = ?');
     binds.push(cleanText(body.description ?? '', 300, 'Açıklama', false));
   }
-  if ('price' in body) {
+  if ('portions' in body) {
+    const portions = parsePortions(body.portions);
+    sets.push('portions = ?');
+    binds.push(JSON.stringify(portions));
+    if (portions.length) {
+      // Porsiyonlu üründe varsayılan fiyat = ilk porsiyonun fiyatı
+      sets.push('price_kurus = ?');
+      binds.push(portions[0].price);
+    } else if ('price' in body) {
+      sets.push('price_kurus = ?');
+      binds.push(parsePrice(body.price));
+    }
+  } else if ('price' in body) {
+    if (readPortions(current.portions).length) {
+      throw new HttpError(400, 'Bu ürünün porsiyonları var; fiyatları porsiyon üzerinden değiştirin.');
+    }
     sets.push('price_kurus = ?');
     binds.push(parsePrice(body.price));
   }
@@ -495,7 +509,7 @@ async function updateProduct(request, env, id) {
   const [res] = await env.DB.batch([
     env.DB.prepare(
       `UPDATE products SET ${sets.join(', ')} WHERE id = ?
-       RETURNING id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out`
+       RETURNING id, category_id, name, description, price_kurus AS price, sort_order, is_active, is_sold_out, portions`
     ).bind(...binds, id),
     bumpVersion(env),
   ]);
@@ -528,11 +542,18 @@ async function batchPrices(request, env) {
   if (body.items.length > 1000) throw new HttpError(400, 'Tek seferde en fazla 1000 ürün güncellenebilir.');
   const stmts = body.items.map((it) => {
     const id = toId(it && it.id);
+    if (it && 'portions' in it) {
+      const portions = parsePortions(it.portions);
+      if (!portions.length) throw new HttpError(400, 'Porsiyon listesi boş olamaz.');
+      return env.DB.prepare(
+        "UPDATE products SET portions = ?, price_kurus = ?, updated_at = datetime('now') WHERE id = ?"
+      ).bind(JSON.stringify(portions), portions[0].price, id);
+    }
     const price = parsePrice(it && it.price);
-    return env.DB.prepare("UPDATE products SET price_kurus = ?, updated_at = datetime('now') WHERE id = ?").bind(
-      price,
-      id
-    );
+    // Porsiyonlu ürünlerde tek fiyat güncellemesi yapılmaz
+    return env.DB.prepare(
+      "UPDATE products SET price_kurus = ?, updated_at = datetime('now') WHERE id = ? AND portions = '[]'"
+    ).bind(price, id);
   });
   stmts.push(bumpVersion(env));
   await env.DB.batch(stmts);
@@ -552,12 +573,23 @@ async function bulkPercent(request, env) {
   if (!unit) throw new HttpError(400, 'Geçersiz yuvarlama seçeneği.');
 
   const placeholders = ids.map(() => '?').join(',');
-  const { results } = await env.DB.prepare(`SELECT id, price_kurus FROM products WHERE id IN (${placeholders})`)
+  const { results } = await env.DB.prepare(
+    `SELECT id, price_kurus, portions FROM products WHERE id IN (${placeholders})`
+  )
     .bind(...ids)
     .all();
-  const updates = results.map((p) => ({ id: p.id, price: applyPercent(p.price_kurus, percent, unit) }));
+  const updates = results.map((p) => {
+    const portions = readPortions(p.portions).map((o) => ({ name: o.name, price: applyPercent(o.price, percent, unit) }));
+    return {
+      id: p.id,
+      price: portions.length ? portions[0].price : applyPercent(p.price_kurus, percent, unit),
+      portions,
+    };
+  });
   const stmts = updates.map((u) =>
-    env.DB.prepare("UPDATE products SET price_kurus = ?, updated_at = datetime('now') WHERE id = ?").bind(u.price, u.id)
+    env.DB.prepare(
+      "UPDATE products SET price_kurus = ?, portions = ?, updated_at = datetime('now') WHERE id = ?"
+    ).bind(u.price, JSON.stringify(u.portions), u.id)
   );
   stmts.push(bumpVersion(env));
   await env.DB.batch(stmts);
@@ -606,7 +638,32 @@ async function requireCategory(env, rawId) {
 }
 
 function normalizeProduct(p) {
-  return { ...p, is_active: p.is_active === 1, is_sold_out: p.is_sold_out === 1 };
+  return { ...p, portions: readPortions(p.portions), is_active: p.is_active === 1, is_sold_out: p.is_sold_out === 1 };
+}
+
+const MAX_PORTIONS = 8;
+
+/** Veritabanındaki JSON metnini güvenle diziye çevirir. */
+function readPortions(raw) {
+  try {
+    const arr = JSON.parse(raw || '[]');
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((o) => o && typeof o.name === 'string' && Number.isInteger(o.price) && o.price >= 0)
+      .map((o) => ({ name: o.name, price: o.price }));
+  } catch {
+    return [];
+  }
+}
+
+/** İstekten gelen porsiyon listesini doğrular. Boş dizi = porsiyon yok (tek fiyat). */
+function parsePortions(v) {
+  if (!Array.isArray(v)) throw new HttpError(400, 'Geçersiz porsiyon listesi.');
+  if (v.length > MAX_PORTIONS) throw new HttpError(400, `En fazla ${MAX_PORTIONS} porsiyon eklenebilir.`);
+  return v.map((o) => {
+    if (!o || typeof o !== 'object') throw new HttpError(400, 'Geçersiz porsiyon.');
+    return { name: cleanText(o.name, 30, 'Porsiyon adı', true), price: parsePrice(o.price) };
+  });
 }
 
 function toId(v) {

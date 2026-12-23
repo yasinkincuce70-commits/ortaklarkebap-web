@@ -209,7 +209,16 @@
     <form class="modal-body stack" id="edit-form" autocomplete="off">
       <h3 class="modal-title">Ürünü düzenle</h3>
       <label class="field"><span>Ürün adı</span><input class="input" name="name" maxlength="80" required></label>
-      <label class="field"><span>Fiyat (₺)</span><input class="input" name="price" inputmode="decimal" required></label>
+      <label class="field" id="edit-price-field"><span>Fiyat (₺)</span><input class="input" name="price" inputmode="decimal" required></label>
+      <div class="field portions-field">
+        <span>Porsiyonlar <em>(isteğe bağlı)</em></span>
+        <div id="edit-portions" class="portion-edit-list"></div>
+        <div class="portion-actions">
+          <button class="btn btn-ghost btn-sm" type="button" id="portion-add">+ Porsiyon ekle</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="portion-preset">Yarım · 1 · 1,5 ekle</button>
+        </div>
+        <p class="hint">Porsiyon eklemezseniz ürün tek fiyatla gösterilir. Porsiyon eklerseniz menüde her porsiyon kendi fiyatıyla listelenir.</p>
+      </div>
       <label class="field"><span>Kategori</span><select class="input" name="category_id" required></select></label>
       <label class="field"><span>Açıklama <em>(isteğe bağlı)</em></span><textarea class="input" name="description" maxlength="300" rows="3"></textarea></label>
       <div class="modal-actions">

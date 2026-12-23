@@ -156,6 +156,21 @@ body {
   font-size: 14px;
   color: var(--ink-soft);
 }
+/* Porsiyonlar */
+.portions { list-style: none; margin: 6px 0 0; padding: 0 0 0 12px; border-left: 2px solid var(--line); }
+.portion-row { display: flex; align-items: baseline; gap: 10px; padding: 3px 0; }
+.portion-name { font-size: 15px; color: var(--ink-soft); white-space: nowrap; }
+.portion-price {
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 700;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.item.is-sold-out .portion-name,
+.item.is-sold-out .portion-price { color: var(--muted); }
+.item.is-sold-out .portion-price { text-decoration: line-through; }
+
 .item.is-sold-out .item-name,
 .item.is-sold-out .item-price { color: var(--muted); }
 .item.is-sold-out .item-price { text-decoration: line-through; }

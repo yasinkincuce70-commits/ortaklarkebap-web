@@ -52,21 +52,34 @@
 
       const list = el('ul', { class: 'items' });
       for (const p of cat.products) {
-        const row = el(
-          'div',
-          { class: 'item-row' },
-          el('span', { class: 'item-name' }, p.name, p.sold_out ? el('span', { class: 'sold-badge', text: 'Tükendi' }) : null),
-          el('span', { class: 'item-leader', 'aria-hidden': 'true' }),
-          el('span', { class: 'item-price', text: formatPrice(p.price) })
-        );
-        list.append(
-          el(
-            'li',
-            { class: 'item' + (p.sold_out ? ' is-sold-out' : '') },
-            row,
-            p.description ? el('p', { class: 'item-desc', text: p.description }) : null
-          )
-        );
+        const portions = Array.isArray(p.portions) ? p.portions : [];
+        const name = el('span', { class: 'item-name' }, p.name, p.sold_out ? el('span', { class: 'sold-badge', text: 'Tükendi' }) : null);
+        let body;
+        if (portions.length) {
+          // Porsiyonlu ürün: ad üstte, her porsiyon kendi fiyatıyla altında
+          body = [
+            el('div', { class: 'item-row' }, name),
+            p.description ? el('p', { class: 'item-desc', text: p.description }) : null,
+            el('ul', { class: 'portions' }, ...portions.map((o) =>
+              el('li', { class: 'portion-row' },
+                el('span', { class: 'portion-name', text: o.name }),
+                el('span', { class: 'item-leader', 'aria-hidden': 'true' }),
+                el('span', { class: 'portion-price', text: formatPrice(o.price) })
+              )
+            )),
+          ];
+        } else {
+          // Porsiyon tanımlı değil: varsayılan tek fiyat
+          body = [
+            el('div', { class: 'item-row' },
+              name,
+              el('span', { class: 'item-leader', 'aria-hidden': 'true' }),
+              el('span', { class: 'item-price', text: formatPrice(p.price) })
+            ),
+            p.description ? el('p', { class: 'item-desc', text: p.description }) : null,
+          ];
+        }
+        list.append(el('li', { class: 'item' + (p.sold_out ? ' is-sold-out' : '') }, ...body));
       }
       sections.push(
         el('section', { class: 'cat-section', id: sectionId, 'aria-labelledby': sectionId + '-t' },
